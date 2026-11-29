@@ -63,6 +63,24 @@ class ForeclosureStrategySplitTest {
         assertThat(split.principal().plus(split.interest()).plus(split.penalty()).getAmount()).isEqualByComparingTo("72972.51");
     }
 
+    @Test
+    void earlyClosureVatStaysInTaxWhenTheScheduleTaxColumnIsEmpty() {
+        final LoanRepaymentScheduleInstallment current = new LoanRepaymentScheduleInstallment(null, 1, LocalDate.of(2026, 11, 29),
+                LocalDate.of(2026, 12, 29), new BigDecimal("100000.00"), BigDecimal.ZERO, new BigDecimal("1050.00"), BigDecimal.ZERO,
+                BigDecimal.ZERO, false, null, BigDecimal.ZERO);
+        final Loan loan = mock(Loan.class);
+        when(loan.getCurrency()).thenReturn(currency);
+        when(loan.transactionProcessingStrategy()).thenReturn(FineractStyleLoanRepaymentScheduleTransactionProcessor.STRATEGY_CODE);
+        when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of(current));
+
+        final ForeclosureStrategySplit.Split split = ForeclosureStrategySplit.allocate(loan, LocalDate.of(2026, 11, 29), money("101050.00"),
+                money("100000.00"), money("0"), money("1000.00"), money("0"), money("50.00"));
+
+        assertThat(split.principal().getAmount()).isEqualByComparingTo("100000.00");
+        assertThat(split.fee().getAmount()).isEqualByComparingTo("1000.00");
+        assertThat(split.tax().getAmount()).isEqualByComparingTo("50.00");
+    }
+
     private LoanRepaymentScheduleInstallment installment(final int number, final LocalDate fromDate, final LocalDate dueDate,
             final String principal, final String interest, final String penalty) {
         return new LoanRepaymentScheduleInstallment(null, number, fromDate, dueDate, new BigDecimal(principal), new BigDecimal(interest),

@@ -105,8 +105,12 @@ public final class ForeclosureStrategySplit {
     private static Bucket straddlingBucket(final LoanRepaymentScheduleInstallment installment, final MonetaryCurrency currency,
             final Money zero, final Money interestRoom, final Money feeRoom, final Money penaltyRoom, final Money taxRoom) {
         final Bucket outstanding = outstanding(installment, currency, zero);
-        return new Bucket(cap(outstanding.penalty, penaltyRoom, zero), cap(outstanding.fee, feeRoom, zero),
-                cap(outstanding.tax, taxRoom, zero), cap(outstanding.interest, interestRoom, zero), outstanding.principal);
+        // The schedule tax column is often 0 while the charge still carries VAT. The quote's tax has to stay in the
+        // tax section. Capping it by the empty tax column leaves that amount in the cash remainder, which is then
+        // added to principal.
+        final Money tax = taxRoom == null || taxRoom.isLessThanZero() ? zero : taxRoom;
+        return new Bucket(cap(outstanding.penalty, penaltyRoom, zero), cap(outstanding.fee, feeRoom, zero), tax,
+                cap(outstanding.interest, interestRoom, zero), outstanding.principal);
     }
 
     private static Money cap(final Money outstanding, final Money room, final Money zero) {

@@ -54,6 +54,8 @@ import com.crediblex.fineract.portfolio.loanaccount.queries.LoanQueries.Rapaymen
 import com.crediblex.fineract.portfolio.loanaccount.repository.CredXLoanTransactionRepository;
 import com.crediblex.fineract.portfolio.loanaccount.repository.LoanRepaymentsSummaryDAO;
 import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedRepaymentValidator;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport.Preview;
 import com.crediblex.fineract.portfolio.loanaccount.util.EarlyRepaymentInterestDayCountEnricher;
 import com.crediblex.fineract.portfolio.loanaccount.util.ForeclosureAmountReconciler;
 import com.crediblex.fineract.portfolio.loanaccount.util.ForeclosurePenaltyCalculator;
@@ -3480,6 +3482,24 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
         penaltyChargesOutstanding = strategySplit.penalty();
         taxChargesAmount = strategySplit.tax();
 
+        // Preview only. The charge is persisted in forecloseLoan, after the schedule can absorb it. Adding it here
+        // before ForeclosureAmountReconciler would strip it as unearned fee.
+        final Preview earlyClosureCharge = EarlyClosureChargeSupport.preview(loan, transactionDate);
+        if (earlyClosureCharge.amountToAdd().signum() > 0) {
+            final Money earlyClosureFee = Money.of(currency, earlyClosureCharge.amountToAdd());
+            feeChargesAmount = feeChargesAmount.plus(earlyClosureFee);
+            totalOutstandingAmount = totalOutstandingAmount.plus(earlyClosureFee);
+        } else if (earlyClosureCharge.alreadyApplied()) {
+            final BigDecimal vatInFee = EarlyClosureChargeSupport.vatStoredInFee(feeChargesAmount.getAmount(),
+                    taxChargesAmount.getAmount(), earlyClosureCharge.quotedAmount(),
+                    EarlyClosureChargeSupport.taxOutstandingOnOrBefore(loan, transactionDate));
+            if (vatInFee.signum() > 0) {
+                final Money vat = Money.of(currency, vatInFee);
+                feeChargesAmount = feeChargesAmount.minus(vat);
+                taxChargesAmount = taxChargesAmount.plus(vat);
+            }
+        }
+
         LoanTransactionData loanTransactionData = new LoanTransactionData(null, null, null, transactionType, null, currencyData,
                 earliestUnpaidInstallmentDate, totalOutstandingAmount.getAmount(), loan.getNetDisbursalAmount(),
                 principalOutstanding.getAmount(), interestOutstanding.getAmount(), feeChargesAmount.getAmount(),
@@ -3492,6 +3512,11 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
         // disabled in the calendar and rejected on submit.
         loanTransactionData.getAdditionalAttributes().put("earliestAllowedTransactionDate",
                 BackdatedRepaymentValidator.computeEarliestAllowedRepaymentDate(loan));
+        loanTransactionData.getAdditionalAttributes().put("earlyClosureChargeApplicable", earlyClosureCharge.applicable());
+        loanTransactionData.getAdditionalAttributes().put("earlyClosureChargeId", earlyClosureCharge.chargeId());
+        loanTransactionData.getAdditionalAttributes().put("earlyClosureChargeMaxAmount", earlyClosureCharge.maxAmount());
+        loanTransactionData.getAdditionalAttributes().put("earlyClosureChargeAmount", earlyClosureCharge.quotedAmount());
+        loanTransactionData.getAdditionalAttributes().put("earlyClosureChargeAlreadyApplied", earlyClosureCharge.alreadyApplied());
 
         final LocalDate maturityDate = loan.getMaturityDate();
         if (maturityDate != null) {
