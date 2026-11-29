@@ -3490,9 +3490,8 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
             feeChargesAmount = feeChargesAmount.plus(earlyClosureFee);
             totalOutstandingAmount = totalOutstandingAmount.plus(earlyClosureFee);
         } else if (earlyClosureCharge.alreadyApplied()) {
-            final BigDecimal vatInFee = EarlyClosureChargeSupport.vatStoredInFee(feeChargesAmount.getAmount(),
-                    taxChargesAmount.getAmount(), earlyClosureCharge.quotedAmount(),
-                    EarlyClosureChargeSupport.taxOutstandingOnOrBefore(loan, transactionDate));
+            final BigDecimal vatInFee = EarlyClosureChargeSupport.vatStoredInFee(feeChargesAmount.getAmount(), taxChargesAmount.getAmount(),
+                    earlyClosureCharge.quotedAmount(), EarlyClosureChargeSupport.taxOutstandingOnOrBefore(loan, transactionDate));
             if (vatInFee.signum() > 0) {
                 final Money vat = Money.of(currency, vatInFee);
                 feeChargesAmount = feeChargesAmount.minus(vat);

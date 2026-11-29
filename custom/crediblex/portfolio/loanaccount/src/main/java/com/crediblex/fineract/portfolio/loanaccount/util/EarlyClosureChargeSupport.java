@@ -88,9 +88,9 @@ public final class EarlyClosureChargeSupport {
     }
 
     /**
-     * Persists the early-settlement fee onto {@code loan} before foreclosure settlement. A null request uses the cap. Zero
-     * waives an unpaid fee already on the loan. A fee already on the loan, on any due date, is kept or moved onto the
-     * foreclosure date. It is not added a second time.
+     * Persists the early-settlement fee onto {@code loan} before foreclosure settlement. A null request uses the cap.
+     * Zero waives an unpaid fee already on the loan. A fee already on the loan, on any due date, is kept or moved onto
+     * the foreclosure date. It is not added a second time.
      */
     public static void apply(final Loan loan, final LocalDate transactionDate, final BigDecimal requestedAmount) {
         final Preview preview = preview(loan, transactionDate);
@@ -132,9 +132,9 @@ public final class EarlyClosureChargeSupport {
     }
 
     /**
-     * VAT of an early-settlement charge that the schedule stored in the fee column. The foreclosure page would otherwise
-     * show that VAT as a second fee. Returns the amount to move from the fee portion into tax. Zero when the tax column
-     * already holds it, or when the fee portion has no residual above the charge itself.
+     * VAT of an early-settlement charge that the schedule stored in the fee column. The foreclosure page would
+     * otherwise show that VAT as a second fee. Returns the amount to move from the fee portion into tax. Zero when the
+     * tax column already holds it, or when the fee portion has no residual above the charge itself.
      */
     public static BigDecimal vatStoredInFee(final BigDecimal feePortion, final BigDecimal taxPortion, final BigDecimal quotedFee,
             final BigDecimal chargeTax) {
