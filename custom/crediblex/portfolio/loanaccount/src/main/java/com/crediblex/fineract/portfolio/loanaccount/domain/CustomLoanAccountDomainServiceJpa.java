@@ -681,6 +681,45 @@ public class CustomLoanAccountDomainServiceJpa extends LoanAccountDomainServiceJ
                             orZero(merged.getFeeChargesOutstanding(currency), zero).getAmount(),
                             orZero(merged.getPenaltyChargesOutstanding(currency), zero).getAmount());
         }
+        applyUnmatchedForeclosureTax(loan, merged, transactionDate);
+    }
+
+    /**
+     * The foreclosure quote collects VAT from the loan charge. The rewritten installment often has no tax column for
+     * it, so the settlement strips the VAT and the close is rejected. Put the unmatched outstanding tax on the single
+     * foreclosure installment so that payment can clear it.
+     */
+    private void applyUnmatchedForeclosureTax(final Loan loan, final LoanRepaymentScheduleInstallment merged,
+            final LocalDate transactionDate) {
+        if (loan.getLoanCharges() == null) {
+            return;
+        }
+        final MonetaryCurrency currency = loan.getCurrency();
+        final Money zero = Money.zero(currency);
+        Money chargeTaxOutstanding = zero;
+        for (final LoanCharge charge : loan.getLoanCharges()) {
+            if (charge == null || !charge.isActive() || charge.isWaived() || charge.isDueAtDisbursement() || !charge.isFeeCharge()
+                    || !charge.hasTax()) {
+                continue;
+            }
+            final LocalDate dueDate = charge.getDueLocalDate();
+            if (dueDate == null || DateUtils.isAfter(dueDate, transactionDate)) {
+                continue;
+            }
+            chargeTaxOutstanding = chargeTaxOutstanding.plus(orZero(charge.getTaxAmountOutstanding(currency), zero));
+        }
+        if (!chargeTaxOutstanding.isGreaterThanZero()) {
+            return;
+        }
+        Money scheduleTaxOutstanding = zero;
+        for (final LoanRepaymentScheduleInstallment installment : loan.getRepaymentScheduleInstallments()) {
+            scheduleTaxOutstanding = scheduleTaxOutstanding.plus(orZero(installment.getTaxChargesOutstanding(currency), zero));
+        }
+        final Money unmatched = chargeTaxOutstanding.minus(scheduleTaxOutstanding);
+        if (!unmatched.isGreaterThanZero()) {
+            return;
+        }
+        merged.addToChargePortion(zero, zero, zero, unmatched, zero, zero, zero, zero, zero);
     }
 
     /**

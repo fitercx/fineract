@@ -2721,6 +2721,11 @@ public class Loan extends AbstractAuditableWithUTCDateTimeCustom<Long> {
                 interest = interest.plus(installment.getInterestOutstanding(currency));
                 penalty = penalty.plus(installment.getPenaltyChargesOutstanding(currency));
                 fee = fee.plus(installment.getFeeChargesOutstanding(currency));
+                // Fee and penalty outstanding on an installment due on or before the closure date are collected.
+                // Tax has to be collected the same way. The foreclosure rewrite puts early-closure VAT on the
+                // installment due on the closure date; leaving it out drops that VAT from the settlement and the
+                // payment then takes it from principal.
+                tax = tax.plus(installment.getTaxChargesOutstanding(currency));
             } else if (DateUtils.isAfterInclusive(paymentDate, installment.getFromDate())) {
                 Money[] balancesForCurrentPeriod = fetchInterestFeeAndPenaltyTillDate(paymentDate, currency, installment,
                         isFirstNormalInstallment);

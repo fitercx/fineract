@@ -24,6 +24,7 @@ import com.crediblex.fineract.portfolio.loanaccount.util.AdjustInstallmentDateOv
 import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedRepaymentValidator;
 import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedSettlementLpiPolicy;
 import com.crediblex.fineract.portfolio.loanaccount.util.CrossEmiOverdueRepayment;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport;
 import com.crediblex.fineract.portfolio.loanaccount.util.LoanTrancheValidationHelper;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocStatusAggregationUtils;
@@ -1504,10 +1505,19 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
             }
         });
 
+        if (command.hasParameter("transactionDate")) {
+            final BigDecimal requestedEarlyClosureCharge = command.hasParameter(EarlyClosureChargeSupport.REQUEST_PARAM)
+                    ? command.bigDecimalValueOfParameterNamed(EarlyClosureChargeSupport.REQUEST_PARAM)
+                    : null;
+            EarlyClosureChargeSupport.apply(loan, command.localDateValueOfParameterNamed("transactionDate"), requestedEarlyClosureCharge);
+            this.saveAndFlushLoanWithDataIntegrityViolationChecks(loan);
+        }
+
         JsonElement parsedJson = command.parsedJson();
         if (parsedJson != null && parsedJson.isJsonObject()) {
             parsedJson.getAsJsonObject().remove("isForcedClosure");
             parsedJson.getAsJsonObject().remove("isRestructured");
+            parsedJson.getAsJsonObject().remove(EarlyClosureChargeSupport.REQUEST_PARAM);
         }
 
         JsonCommand cleanedCommand = JsonCommand.fromExistingCommand(command, parsedJson, null);

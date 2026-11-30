@@ -2130,7 +2130,9 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
                     cumulative = cumulative.plus(loanCharge.amount());
                 }
 
-                if (loanCharge.hasTax()) {
+                // VAT belongs on the installment the charge is due in. Adding it for every period copies the same
+                // tax into each fee and makes the schedule total a multiple of that tax.
+                if (loanCharge.hasTax() && isDue && !loanCharge.isInstalmentFee()) {
                     cumulative = cumulative.plus(loanCharge.getTaxAmount());
                 }
             }

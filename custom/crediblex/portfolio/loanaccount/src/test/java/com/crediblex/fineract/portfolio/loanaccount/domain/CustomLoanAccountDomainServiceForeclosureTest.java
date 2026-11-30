@@ -371,6 +371,56 @@ class CustomLoanAccountDomainServiceForeclosureTest {
     }
 
     @Test
+    @DisplayName("Foreclosure puts unmatched charge VAT on the rewritten installment")
+    void updateInstallmentsPostDateAddsUnmatchedChargeTax() {
+        final LocalDate fromDate = FORECLOSURE_DATE.minusMonths(1);
+        final LocalDate dueDate = FORECLOSURE_DATE.plusMonths(1);
+        final LoanRepaymentScheduleInstallment installment = new LoanRepaymentScheduleInstallment(loan, 2, fromDate, dueDate,
+                new BigDecimal("100000.00"), BigDecimal.ZERO, new BigDecimal("1000.00"), BigDecimal.ZERO, BigDecimal.ZERO, false, null,
+                BigDecimal.ZERO);
+
+        final List<LoanRepaymentScheduleInstallment> installments = new ArrayList<>(List.of(installment));
+        final Money[] overlappingIncome = { Money.zero(currency), Money.of(currency, new BigDecimal("1000.00")), Money.zero(currency),
+                Money.zero(currency) };
+        final LoanCharge earlyClosureCharge = mock(LoanCharge.class);
+        when(earlyClosureCharge.isActive()).thenReturn(true);
+        when(earlyClosureCharge.isWaived()).thenReturn(false);
+        when(earlyClosureCharge.isDueAtDisbursement()).thenReturn(false);
+        when(earlyClosureCharge.isFeeCharge()).thenReturn(true);
+        when(earlyClosureCharge.isPenaltyCharge()).thenReturn(false);
+        when(earlyClosureCharge.isOverdueInstallmentCharge()).thenReturn(false);
+        when(earlyClosureCharge.hasTax()).thenReturn(true);
+        when(earlyClosureCharge.getDueLocalDate()).thenReturn(FORECLOSURE_DATE);
+        final Money taxOutstanding = Money.of(currency, new BigDecimal("50.00"));
+        when(earlyClosureCharge.getTaxAmountOutstanding(currency)).thenReturn(taxOutstanding);
+        final Set<LoanCharge> charges = new HashSet<>();
+        charges.add(earlyClosureCharge);
+
+        when(loan.getRepaymentScheduleInstallments()).thenReturn(installments);
+        when(loan.getCurrency()).thenReturn(currency);
+        when(loan.retrieveIncomeForOverlappingPeriod(FORECLOSURE_DATE)).thenReturn(overlappingIncome);
+        when(loan.getDisbursementDetails()).thenReturn(new ArrayList<>());
+        when(loan.getDisbursementDate()).thenReturn(fromDate);
+        when(loan.getLoanTransactions()).thenReturn(new ArrayList<>());
+        when(loan.getActiveCharges()).thenReturn(charges);
+        when(loan.getLoanCharges()).thenReturn(charges);
+        doAnswer(invocation -> {
+            final List<LoanRepaymentScheduleInstallment> rewritten = invocation.getArgument(0);
+            installments.clear();
+            installments.addAll(rewritten);
+            return null;
+        }).when(loan).updateLoanScheduleOnForeclosure(any());
+
+        ReflectionTestUtils.invokeMethod(customLoanAccountDomainServiceJpa, "updateInstallmentsPostDate", loan, FORECLOSURE_DATE);
+
+        assertThat(installments).hasSize(1);
+        final LoanRepaymentScheduleInstallment merged = installments.get(0);
+        assertThat(merged.getFeeChargesOutstanding(currency).getAmount()).isEqualByComparingTo("1000.00");
+        assertThat(merged.getTaxChargesOutstanding(currency).getAmount()).isEqualByComparingTo("50.00");
+        assertThat(merged.getPrincipalOutstanding(currency).getAmount()).isEqualByComparingTo("100000.00");
+    }
+
+    @Test
     @DisplayName("Foreclosure on an installment due date treats that installment as straddling")
     void findStraddlingInstallmentIncludesExactDueDate() {
         final LocalDate fromDate = LocalDate.of(2026, 8, 20);

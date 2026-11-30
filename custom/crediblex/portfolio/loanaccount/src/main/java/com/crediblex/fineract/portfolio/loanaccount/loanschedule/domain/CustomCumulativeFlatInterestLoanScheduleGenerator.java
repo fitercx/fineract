@@ -695,8 +695,9 @@ public class CustomCumulativeFlatInterestLoanScheduleGenerator extends Cumulativ
                     cumulative = cumulative.plus(loanCharge.amount());
                 }
 
-                // Add tax separately, but skip if already included (for LOC Receivable installment fees)
-                if (loanCharge.hasTax() && !taxAlreadyIncluded) {
+                // VAT belongs on the installment the charge is due in. LOC receivable installment fees already
+                // include their tax in the per-installment amount.
+                if (loanCharge.hasTax() && !taxAlreadyIncluded && isDue && !loanCharge.isInstalmentFee()) {
                     cumulative = cumulative.plus(loanCharge.getTaxAmount());
                 }
             }

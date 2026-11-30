@@ -32,17 +32,23 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import org.apache.fineract.infrastructure.businessdate.domain.BusinessDateType;
+import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.infrastructure.core.domain.ExternalId;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
+import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
+import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.charge.domain.Charge;
 import org.apache.fineract.portfolio.charge.domain.ChargeCalculationType;
 import org.apache.fineract.portfolio.charge.domain.ChargePaymentMode;
 import org.apache.fineract.portfolio.charge.domain.ChargeTimeType;
+import org.apache.fineract.portfolio.loanproduct.domain.LoanProduct;
+import org.apache.fineract.portfolio.loanproduct.domain.LoanProductRelatedDetail;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -257,6 +263,47 @@ public class LoanTest {
         assertEquals(1L, transactions.get(5).getId());
         assertEquals(2L, transactions.get(6).getId());
         assertEquals(3L, transactions.get(7).getId());
+    }
+
+    /**
+     * Foreclosure rewrites the schedule so the closing installment is due on the closure date. VAT outstanding on that
+     * installment must stay in the foreclosure quote, otherwise the settlement drops it and principal is left short.
+     */
+    @Test
+    public void testForeclosureDetailIncludesTaxDueOnClosureDate() {
+        ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(1L, "default", "Default", "Asia/Dubai", null));
+        ThreadLocalContextUtil.setBusinessDates(new HashMap<>(Map.of(BusinessDateType.BUSINESS_DATE, LocalDate.of(2026, 11, 27))));
+        final ConfigurationDomainService configurationDomainService = mock(ConfigurationDomainService.class);
+        when(configurationDomainService.getRoundingMode()).thenReturn(BigDecimal.ROUND_HALF_UP);
+        final MoneyHelper moneyHelper = new MoneyHelper();
+        ReflectionTestUtils.setField(moneyHelper, "configurationDomainService", configurationDomainService);
+        moneyHelper.initialize();
+
+        final MonetaryCurrency currency = new MonetaryCurrency("AED", 2, 0);
+        final LoanProductRelatedDetail scheduleDetail = mock(LoanProductRelatedDetail.class);
+        when(scheduleDetail.getCurrency()).thenReturn(currency);
+        final LoanProduct loanProduct = mock(LoanProduct.class);
+        when(loanProduct.isMultiDisburseLoan()).thenReturn(false);
+
+        final Loan loan = new Loan();
+        final LoanSummary summary = new LoanSummary();
+        summary.zeroFields();
+        ReflectionTestUtils.setField(summary, "totalPrincipalOutstanding", new BigDecimal("100000.00"));
+        ReflectionTestUtils.setField(loan, "summary", summary);
+        ReflectionTestUtils.setField(loan, "loanProduct", loanProduct);
+        ReflectionTestUtils.setField(loan, "loanRepaymentScheduleDetail", scheduleDetail);
+        ReflectionTestUtils.setField(loan, "charges", new HashSet<LoanCharge>());
+
+        final LocalDate closureDate = LocalDate.of(2026, 11, 27);
+        final LoanRepaymentScheduleInstallment installment = new LoanRepaymentScheduleInstallment(loan, 1, closureDate.minusMonths(1),
+                closureDate, new BigDecimal("100000.00"), BigDecimal.ZERO, new BigDecimal("1000.00"), BigDecimal.ZERO,
+                new BigDecimal("50.00"), false, null);
+        loan.addLoanRepaymentScheduleInstallment(installment);
+
+        final LoanRepaymentScheduleInstallment foreclosureDetail = loan.fetchLoanForeclosureDetail(closureDate);
+
+        assertEquals(0, new BigDecimal("50.00").compareTo(foreclosureDetail.getTaxChargesCharged(currency).getAmount()));
+        assertEquals(0, new BigDecimal("1000.00").compareTo(foreclosureDetail.getFeeChargesCharged(currency).getAmount()));
     }
 
     /**
