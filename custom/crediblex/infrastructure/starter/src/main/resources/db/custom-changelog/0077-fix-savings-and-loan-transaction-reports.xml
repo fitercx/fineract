@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Licensed to the Apache Software Foundation (ASF) under one
+    or more contributor license agreements. See the NOTICE file
+    distributed with this work for additional information
+    regarding copyright ownership. The ASF licenses this file
+    to you under the Apache License, Version 2.0 (the
+    "License"); you may not use this file except in compliance
+    with the License. You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing,
+    software distributed under the License is distributed on an
+    "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+    KIND, either express or implied. See the License for the
+    specific language governing permissions and limitations
+    under the License.
+-->
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.1.xsd">
+
+    <!--
+      LMS-166: The savings ledger report must match the Transactions tab.
+      Value Date is transaction_date. Reversed rows and account transfers
+      (no payment type, including RBF Loan Disbursement) stay on the report.
+    -->
+    <changeSet author="crediblex" id="0077-update-savings-accounts-transactions-report-sql">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM stretchy_report WHERE report_name = 'Savings Accounts Transactions Report'
+            </sqlCheck>
+        </preConditions>
+        <update tableName="stretchy_report">
+            <column name="use_report" valueBoolean="true"/>
+            <column name="report_sql"><![CDATA[
+SELECT
+    c.id AS "Client Id",
+    CONCAT(c.firstname, ' ', COALESCE(c.middlename, ''), ' ', COALESCE(c.lastname, '')) AS "Client Name",
+    sa.id AS "Saving Account Id",
+    sa.account_no AS "Savings account no.",
+    t.id AS "Transaction Id",
+    to_char(t.transaction_date, 'DD Month YYYY') AS "Value Date",
+    to_char(COALESCE(t.submitted_on_date, t.created_date::date), 'DD Month YYYY') AS "Transaction Date",
+    sa.external_id AS "External Id",
+    CASE t.transaction_type_enum
+        WHEN 1 THEN 'Deposit'
+        WHEN 2 THEN 'Withdrawal'
+        WHEN 3 THEN 'Interest Posting'
+        WHEN 4 THEN 'Withdrawal Fee'
+        WHEN 5 THEN 'Annual Fee'
+        WHEN 6 THEN 'Waive Charge'
+        WHEN 7 THEN 'Pay Charge'
+        WHEN 8 THEN 'Dividend Payout'
+        WHEN 10 THEN 'Accrual'
+        WHEN 12 THEN 'Transfer Initiated'
+        WHEN 13 THEN 'Transfer Approved'
+        WHEN 14 THEN 'Transfer Withdrawn'
+        WHEN 15 THEN 'Transfer Rejected'
+        WHEN 16 THEN 'Written Off'
+        WHEN 17 THEN 'Overdraft Interest'
+        WHEN 18 THEN 'Withhold Tax'
+        WHEN 19 THEN 'Escheat'
+        WHEN 20 THEN 'Amount Hold'
+        WHEN 21 THEN 'Amount Release'
+        WHEN 22 THEN 'Pay Tax'
+        WHEN 23 THEN 'Charge Reversal'
+        ELSE 'Other'
+    END AS "Parent Transaction Type",
+    CASE t.transaction_sub_type
+        WHEN 1 THEN 'Disbursal'
+        WHEN 2 THEN 'Refund'
+        WHEN 3 THEN 'EMI Transfer'
+        WHEN 4 THEN 'Foreclosure Refund'
+        ELSE NULL
+    END AS "Transaction Sub-Type",
+    CASE
+        WHEN t.transaction_sub_type IS NOT NULL THEN CONCAT(
+            CASE t.transaction_type_enum
+                WHEN 1 THEN 'Deposit'
+                WHEN 2 THEN 'Withdrawal'
+                WHEN 3 THEN 'Interest Posting'
+                WHEN 4 THEN 'Withdrawal Fee'
+                WHEN 5 THEN 'Annual Fee'
+                WHEN 6 THEN 'Waive Charge'
+                WHEN 7 THEN 'Pay Charge'
+                WHEN 8 THEN 'Dividend Payout'
+                WHEN 10 THEN 'Accrual'
+                WHEN 12 THEN 'Transfer Initiated'
+                WHEN 13 THEN 'Transfer Approved'
+                WHEN 14 THEN 'Transfer Withdrawn'
+                WHEN 15 THEN 'Transfer Rejected'
+                WHEN 16 THEN 'Written Off'
+                WHEN 17 THEN 'Overdraft Interest'
+                WHEN 18 THEN 'Withhold Tax'
+                WHEN 19 THEN 'Escheat'
+                WHEN 20 THEN 'Amount Hold'
+                WHEN 21 THEN 'Amount Release'
+                WHEN 22 THEN 'Pay Tax'
+                WHEN 23 THEN 'Charge Reversal'
+                ELSE 'Other'
+            END,
+            ' - ',
+            CASE t.transaction_sub_type
+                WHEN 1 THEN 'Disbursal'
+                WHEN 2 THEN 'Refund'
+                WHEN 3 THEN 'EMI Transfer'
+                WHEN 4 THEN 'Foreclosure Refund'
+                ELSE 'Other'
+            END
+        )
+        ELSE CASE t.transaction_type_enum
+            WHEN 1 THEN 'Deposit'
+            WHEN 2 THEN 'Withdrawal'
+            WHEN 3 THEN 'Interest Posting'
+            WHEN 4 THEN 'Withdrawal Fee'
+            WHEN 5 THEN 'Annual Fee'
+            WHEN 6 THEN 'Waive Charge'
+            WHEN 7 THEN 'Pay Charge'
+            WHEN 8 THEN 'Dividend Payout'
+            WHEN 10 THEN 'Accrual'
+            WHEN 12 THEN 'Transfer Initiated'
+            WHEN 13 THEN 'Transfer Approved'
+            WHEN 14 THEN 'Transfer Withdrawn'
+            WHEN 15 THEN 'Transfer Rejected'
+            WHEN 16 THEN 'Written Off'
+            WHEN 17 THEN 'Overdraft Interest'
+            WHEN 18 THEN 'Withhold Tax'
+            WHEN 19 THEN 'Escheat'
+            WHEN 20 THEN 'Amount Hold'
+            WHEN 21 THEN 'Amount Release'
+            WHEN 22 THEN 'Pay Tax'
+            WHEN 23 THEN 'Charge Reversal'
+            ELSE 'Other'
+        END
+    END AS "Transaction Type",
+    CASE
+        WHEN t.associated_loan_id IS NULL THEN NULL
+        WHEN t.associated_from_installment IS NOT NULL
+             AND t.associated_to_installment IS NOT NULL
+             AND t.associated_from_installment = t.associated_to_installment
+            THEN CONCAT(t.associated_loan_id, '-EMI', t.associated_from_installment)
+        WHEN t.associated_from_installment IS NOT NULL
+             AND t.associated_to_installment IS NOT NULL
+            THEN CONCAT(t.associated_loan_id, '-EMI', t.associated_from_installment, '-', t.associated_to_installment)
+        ELSE CAST(t.associated_loan_id AS TEXT)
+    END AS "Associated Loan",
+    CASE WHEN t.transaction_type_enum IN (2, 4, 5, 7, 17, 18, 19, 20, 22) THEN t.amount ELSE NULL END AS "Debit",
+    CASE WHEN t.transaction_type_enum NOT IN (2, 4, 5, 7, 17, 18, 19, 20, 22) THEN t.amount ELSE NULL END AS "Credit",
+    t.running_balance_derived AS "Balance",
+    pt.value AS "Payment Type",
+    CASE WHEN t.is_reversed THEN 'Yes' ELSE 'No' END AS "Reversed"
+FROM m_savings_account_transaction t
+JOIN m_savings_account sa ON sa.id = t.savings_account_id
+JOIN m_client c ON c.id = sa.client_id
+LEFT JOIN m_payment_detail pd ON pd.id = t.payment_detail_id
+LEFT JOIN m_payment_type pt ON pt.id = pd.payment_type_id
+WHERE (${clientId} = -1 OR c.id = ${clientId})
+  AND (${savingsId} = -1 OR sa.id = ${savingsId})
+ORDER BY c.id ASC, sa.id ASC, t.transaction_date DESC, t.id DESC
+            ]]></column>
+            <where>report_name = 'Savings Accounts Transactions Report'</where>
+        </update>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-retire-pentaho-savings-reports">
+        <comment>Pentaho is not installed. Savings Transactions stays; the Reports menu opens the table report instead.</comment>
+        <update tableName="stretchy_report">
+            <column name="use_report" valueBoolean="false"/>
+            <where>report_type = 'Pentaho' AND report_category = 'Savings' AND report_name &lt;&gt; 'Savings Transactions'</where>
+        </update>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-keep-savings-transactions-report">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM stretchy_report WHERE report_name = 'Savings Transactions'
+            </sqlCheck>
+        </preConditions>
+        <update tableName="stretchy_report">
+            <column name="use_report" valueBoolean="true"/>
+            <where>report_name = 'Savings Transactions'</where>
+        </update>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-insert-loan-account-report-parameter">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT COUNT(*) FROM stretchy_parameter WHERE parameter_name = 'LoanAccount'
+            </sqlCheck>
+        </preConditions>
+        <insert tableName="stretchy_parameter">
+            <column name="parameter_name" value="LoanAccount"/>
+            <column name="parameter_variable" value="loanId"/>
+            <column name="parameter_label" value="Loan"/>
+            <column name="parameter_displayType" value="text"/>
+            <column name="parameter_FormatType" value="number"/>
+            <column name="parameter_default" value="-1"/>
+        </insert>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-insert-loan-account-transactions-report">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT COUNT(*) FROM stretchy_report WHERE report_name = 'Loan Account Transactions Report'
+            </sqlCheck>
+        </preConditions>
+        <insert tableName="stretchy_report">
+            <column name="report_name" value="Loan Account Transactions Report"/>
+            <column name="report_type" value="Table"/>
+            <column name="report_category" value="Loan"/>
+            <column name="report_sql"><![CDATA[
+SELECT
+    c.id AS "Client Id",
+    c.display_name AS "Client Name",
+    l.id AS "Loan Id",
+    l.account_no AS "Loan Account No.",
+    t.id AS "Transaction Id",
+    to_char(t.transaction_date, 'DD Month YYYY') AS "Value Date",
+    to_char(t.submitted_on_date, 'DD Month YYYY') AS "Transaction Date",
+    t.external_id AS "External Id",
+    CASE t.transaction_type_enum
+        WHEN 1 THEN 'Disbursement'
+        WHEN 2 THEN 'Repayment'
+        WHEN 4 THEN 'Waive Interest'
+        WHEN 5 THEN 'Repayment At Disbursement'
+        WHEN 6 THEN 'Write Off'
+        WHEN 8 THEN 'Recovery Repayment'
+        WHEN 9 THEN 'Waive Charges'
+        WHEN 10 THEN 'Accrual'
+        WHEN 16 THEN 'Refund'
+        WHEN 17 THEN 'Charge Payment'
+        WHEN 18 THEN 'Refund'
+        WHEN 20 THEN 'Credit Balance Refund'
+        WHEN 24 THEN 'Charge Refund'
+        WHEN 26 THEN 'Charge Adjustment'
+        WHEN 27 THEN 'Charge Off'
+        WHEN 32 THEN 'Accrual Activity'
+        WHEN 33 THEN 'Interest Refund'
+        WHEN 34 THEN 'Accrual Adjustment'
+        WHEN 35 THEN 'VAT Deduction At Disbursement'
+        ELSE 'Other'
+    END AS "Transaction Type",
+    t.amount AS "Amount",
+    t.principal_portion_derived AS "Principal",
+    t.interest_portion_derived AS "Interest",
+    t.fee_charges_portion_derived AS "Fees",
+    t.penalty_charges_portion_derived AS "Penalties",
+    t.tax_charges_portion_derived AS "Taxes",
+    t.outstanding_loan_balance_derived AS "Loan Balance",
+    CASE WHEN t.is_reversed THEN 'Yes' ELSE 'No' END AS "Reversed"
+FROM m_loan_transaction t
+JOIN m_loan l ON l.id = t.loan_id
+LEFT JOIN m_client c ON c.id = l.client_id
+WHERE (${loanId} = -1 OR l.id = ${loanId})
+  AND t.transaction_type_enum NOT IN (10, 32, 34)
+  AND t.transaction_date >= DATE('${startDate}')
+  AND t.transaction_date <= DATE('${endDate}')
+ORDER BY t.transaction_date DESC, t.id DESC
+            ]]></column>
+            <column name="description" value="Loan account transactions for a value-date range, including reversed rows."/>
+            <column name="core_report" valueBoolean="false"/>
+            <column name="use_report" valueBoolean="true"/>
+            <column name="self_service_user_report" valueBoolean="false"/>
+        </insert>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-map-loan-account-transactions-report-params">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM stretchy_report WHERE report_name = 'Loan Account Transactions Report'
+            </sqlCheck>
+            <sqlCheck expectedResult="3">
+                SELECT COUNT(*) FROM stretchy_parameter WHERE parameter_name IN ('LoanAccount','startDateSelect','endDateSelect')
+            </sqlCheck>
+        </preConditions>
+        <sql><![CDATA[
+INSERT INTO stretchy_report_parameter (report_id, parameter_id, report_parameter_name)
+SELECT r.id, p.id, p.parameter_name
+FROM stretchy_report r
+JOIN stretchy_parameter p ON p.parameter_name IN ('LoanAccount','startDateSelect','endDateSelect')
+WHERE r.report_name = 'Loan Account Transactions Report'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM stretchy_report_parameter srp
+      WHERE srp.report_id = r.id
+        AND srp.parameter_id = p.id
+  );
+        ]]></sql>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-add-loan-account-transactions-report-permission">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT COUNT(*) FROM m_permission WHERE code = 'READ_Loan Account Transactions Report'
+            </sqlCheck>
+        </preConditions>
+        <insert tableName="m_permission">
+            <column name="grouping" value="report"/>
+            <column name="code" value="READ_Loan Account Transactions Report"/>
+            <column name="entity_name" value="Loan Account Transactions Report"/>
+            <column name="action_name" value="READ"/>
+            <column name="can_maker_checker" valueBoolean="false"/>
+        </insert>
+    </changeSet>
+
+    <changeSet author="crediblex" id="0077-grant-loan-account-transactions-report-permission">
+        <preConditions onFail="MARK_RAN" onError="MARK_RAN">
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM m_permission WHERE code = 'READ_Loan Account Transactions Report'
+            </sqlCheck>
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM m_permission WHERE code = 'READ_Client Loan Account Schedule'
+            </sqlCheck>
+        </preConditions>
+        <sql>
+            INSERT INTO m_role_permission (role_id, permission_id)
+            SELECT rp.role_id, newer.id
+            FROM m_role_permission rp
+            JOIN m_permission existing ON existing.id = rp.permission_id AND existing.code = 'READ_Client Loan Account Schedule'
+            JOIN m_permission newer ON newer.code = 'READ_Loan Account Transactions Report'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM m_role_permission already
+                WHERE already.role_id = rp.role_id AND already.permission_id = newer.id
+            );
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>
