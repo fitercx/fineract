@@ -16,6 +16,9 @@ public final class LineOfCreditExpiryDateRules {
     private LineOfCreditExpiryDateRules() {}
 
     public static String changeType(final LocalDate currentEndDate, final LocalDate newEndDate) {
+        if (currentEndDate == null) {
+            return EXTENSION;
+        }
         return newEndDate.isAfter(currentEndDate) ? EXTENSION : REDUCTION;
     }
 
