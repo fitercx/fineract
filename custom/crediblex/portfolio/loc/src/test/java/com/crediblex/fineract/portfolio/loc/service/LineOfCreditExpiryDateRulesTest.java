@@ -29,6 +29,8 @@ class LineOfCreditExpiryDateRulesTest {
                 .isEqualTo(LineOfCreditExpiryDateRules.EXTENSION);
         assertThat(LineOfCreditExpiryDateRules.changeType(CURRENT_END, LocalDate.of(2027, 4, 19)))
                 .isEqualTo(LineOfCreditExpiryDateRules.REDUCTION);
+        assertThat(LineOfCreditExpiryDateRules.changeType(null, LocalDate.of(2028, 1, 19)))
+                .isEqualTo(LineOfCreditExpiryDateRules.EXTENSION);
         assertThat(LineOfCreditExpiryDateRules.nextReviewWarning(null, LocalDate.of(2028, 1, 19)))
                 .isEqualTo(LineOfCreditExpiryDateRules.REVIEW_WARNING);
         assertThat(LineOfCreditExpiryDateRules.nextReviewWarning(LocalDate.of(2028, 2, 1), LocalDate.of(2028, 1, 19)))
