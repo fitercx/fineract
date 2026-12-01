@@ -97,9 +97,10 @@ class LineOfCreditExpiryChangeServiceTest {
         when(commandSourceRepository.findById(COMMAND_ID)).thenReturn(Optional.of(commandSource));
         when(context.authenticatedUser()).thenReturn(maker);
 
-        final CommandProcessingResult result = service.apply(command("""
-                {"dateFormat":"yyyy-MM-dd","locale":"en","endDate":"2028-06-01","oldEndDate":"2027-06-01","comment":"extend inactive facility"}
-                """));
+        final CommandProcessingResult result = service.apply(
+                command("""
+                        {"dateFormat":"yyyy-MM-dd","locale":"en","endDate":"2028-06-01","oldEndDate":"2027-06-01","comment":"extend inactive facility"}
+                        """));
 
         assertThat(lineOfCredit.getStatus()).isEqualTo(LocStatus.INACTIVE);
         assertThat(lineOfCredit.getEndDate()).isEqualTo(LocalDate.of(2028, 6, 1));
