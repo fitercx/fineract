@@ -77,6 +77,11 @@ public class LOCAccountingHelper {
     public static final String FORECLOSURE_REFUND_TRANSACTION_SUFFIX = "-R";
     public static final String RBF_GL_CODE = "200040";
     public static final String PAYABLE_LOC_GL_CODE = "200042"; // Loan Payable - Payable LOC
+    public static final String FACTOR_RATE_PAYABLE_GL_CODE = "200043"; // Loan Payable - POS Revenue Based Financing
+    public static final String FACTOR_RATE_DEFERRED_FEE_GL_CODE = "200084"; // Deferred Processing fee revenue
+    public static final String FACTOR_RATE_CLEARING_GL_CODE = "200085"; // Factor Rate / POS - Clearing
+    public static final String FACTOR_RATE_FEE_INCOME_GL_CODE = "300012"; // Processing Fee Income - POS Revenue Based Financing
+    public static final String FACTOR_RATE_FEE_RECEIVABLE_GL_CODE = "100064"; // Fees Receivable - POS Revenue Based Financing
 
     private final JdbcTemplate jdbcTemplate;
     private final GLAccountRepository glAccountRepository;
@@ -164,6 +169,35 @@ public class LOCAccountingHelper {
             return glAccountRepository.findOneByGlCode(RBF_GL_CODE).orElse(null);
         } catch (Exception e) {
             log.error("LOCAccountingHelper: Error finding GL account {}: {}", RBF_GL_CODE, e.getMessage());
+            return null;
+        }
+    }
+
+    public GLAccount getFactorRatePayableGLAccount() {
+        return findGlAccount(FACTOR_RATE_PAYABLE_GL_CODE);
+    }
+
+    public GLAccount getFactorRateDeferredFeeGLAccount() {
+        return findGlAccount(FACTOR_RATE_DEFERRED_FEE_GL_CODE);
+    }
+
+    public GLAccount getFactorRateClearingGLAccount() {
+        return findGlAccount(FACTOR_RATE_CLEARING_GL_CODE);
+    }
+
+    public GLAccount getFactorRateFeeIncomeGLAccount() {
+        return findGlAccount(FACTOR_RATE_FEE_INCOME_GL_CODE);
+    }
+
+    public GLAccount getFactorRateFeeReceivableGLAccount() {
+        return findGlAccount(FACTOR_RATE_FEE_RECEIVABLE_GL_CODE);
+    }
+
+    private GLAccount findGlAccount(final String glCode) {
+        try {
+            return glAccountRepository.findOneByGlCode(glCode).orElse(null);
+        } catch (Exception e) {
+            log.error("LOCAccountingHelper: Error finding GL account {}: {}", glCode, e.getMessage());
             return null;
         }
     }
@@ -551,6 +585,47 @@ public class LOCAccountingHelper {
      *            The loan product ID
      * @return true if it's an RBF loan product
      */
+    /**
+     * True only when every active loan linked to the savings account is a factor-rate product. A shared collection
+     * account, such as one holding both PRBF and factor-rate loans, returns false so its journals stay unchanged.
+     */
+    public boolean isExclusiveFactorRateSavings(final Long savingsId) {
+        if (savingsId == null) {
+            return false;
+        }
+        try {
+            final String sql = "SELECT DISTINCT COALESCE(pl.is_factor_rate_product, false) "
+                    + "FROM m_portfolio_account_associations paa " + "JOIN m_loan la ON la.id = paa.loan_account_id "
+                    + "JOIN m_product_loan pl ON pl.id = la.product_id "
+                    + "WHERE paa.linked_savings_account_id = ? AND paa.association_type_enum = 1 AND paa.is_active = true";
+            final List<Boolean> flags = jdbcTemplate.queryForList(sql, Boolean.class, savingsId);
+            return flags.size() == 1 && Boolean.TRUE.equals(flags.get(0));
+        } catch (Exception e) {
+            log.debug("LOCAccountingHelper: Error checking exclusive factor-rate savings {}: {}", savingsId, e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean isFactorRateBankPayoutPaymentType(final Long paymentTypeId) {
+        return isRBFLoanDisbursementPaymentType(paymentTypeId) || "RBF Loan Disbursement".equals(getPaymentTypeValue(paymentTypeId));
+    }
+
+    public boolean isCashMarginPaymentType(final Long paymentTypeId) {
+        return "Cash Margin Deposit".equals(getPaymentTypeValue(paymentTypeId));
+    }
+
+    private String getPaymentTypeValue(final Long paymentTypeId) {
+        if (paymentTypeId == null) {
+            return null;
+        }
+        try {
+            return jdbcTemplate.queryForObject("SELECT value FROM m_payment_type WHERE id = ?", String.class, paymentTypeId);
+        } catch (Exception e) {
+            log.debug("LOCAccountingHelper: Error fetching payment type value for ID {}: {}", paymentTypeId, e.getMessage());
+            return null;
+        }
+    }
+
     public boolean isRBFLoanProduct(Long loanProductId) {
         if (loanProductId == null) {
             return false;

@@ -75,8 +75,41 @@ public class CustomLoanAccountingBridgeMapper extends LoanAccountingBridgeMapper
         if (isLocReceivable(loan)) {
             populateLocReceivableFields(accountingData, loan);
         }
+        if (loan.isFactorRateEnabled()) {
+            accountingData.setFactorRateEnabled(true);
+            final BigDecimal fee = calculateFactorRateFee(loan);
+            accountingData.setFactorRateFeeAmount(fee);
+            accountingData.setFactorRateTaxAmount(calculateFactorRateTax(loan, fee));
+        }
 
         return accountingData;
+    }
+
+    /**
+     * Pre-tax factor fee deducted from the requested amount before disbursement: requested amount × (factor rate − 1).
+     * VAT stays on the installment-fee charge and is credited when that charge is collected.
+     */
+    private BigDecimal calculateFactorRateFee(final Loan loan) {
+        final BigDecimal requested = loan.getFactorRateLoanAmount();
+        final BigDecimal factorRate = loan.getFactorRate();
+        if (requested == null || factorRate == null || factorRate.compareTo(BigDecimal.ONE) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        final BigDecimal fee = requested.multiply(factorRate.subtract(BigDecimal.ONE));
+        return fee.compareTo(BigDecimal.ZERO) > 0 ? fee : BigDecimal.ZERO;
+    }
+
+    private BigDecimal calculateFactorRateTax(final Loan loan, final BigDecimal fee) {
+        final BigDecimal requested = loan.getFactorRateLoanAmount();
+        if (requested == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal net = loan.getNetDisbursalAmount();
+        if (net == null || net.compareTo(BigDecimal.ZERO) == 0) {
+            net = loan.getApprovedPrincipal() != null ? loan.getApprovedPrincipal() : BigDecimal.ZERO;
+        }
+        final BigDecimal tax = requested.subtract(net).subtract(fee);
+        return tax.compareTo(BigDecimal.ZERO) > 0 ? tax : BigDecimal.ZERO;
     }
 
     private List<AccountingBridgeLoanTransactionDTO> buildNewLoanTransactions(final Loan loan, final String currencyCode,
