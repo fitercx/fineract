@@ -917,8 +917,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
             log.warn("GL {} not found. Factor rate disbursement for loan {} falls back to LIABILITY_TRANSFER",
                     LOCAccountingHelper.FACTOR_RATE_PAYABLE_GL_CODE, loanId);
             this.helper.createCreditJournalEntryForLoan(office, currencyCode,
-                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
-                    transactionDate, payableAmount);
+                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, payableAmount);
         }
 
         final BigDecimal feeAmount = loanDTO.getFactorRateFeeAmount();

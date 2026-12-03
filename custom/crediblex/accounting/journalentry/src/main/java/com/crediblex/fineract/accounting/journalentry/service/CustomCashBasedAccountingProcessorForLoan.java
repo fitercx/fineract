@@ -564,8 +564,8 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
                     payable);
         } else if (MathUtil.isGreaterThanZero(payableAmount)) {
             this.helper.createCreditJournalEntryForLoan(office, currencyCode,
-                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
-                    transactionDate, payableAmount);
+                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, payableAmount);
         }
 
         final BigDecimal feeAmount = loanDTO.getFactorRateFeeAmount();

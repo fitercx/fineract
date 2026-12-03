@@ -80,8 +80,10 @@ public class LOCAccountingHelper {
     public static final String FACTOR_RATE_PAYABLE_GL_CODE = "200043"; // Loan Payable - POS Revenue Based Financing
     public static final String FACTOR_RATE_DEFERRED_FEE_GL_CODE = "200084"; // Deferred Processing fee revenue
     public static final String FACTOR_RATE_CLEARING_GL_CODE = "200085"; // Factor Rate / POS - Clearing
-    public static final String FACTOR_RATE_FEE_INCOME_GL_CODE = "300012"; // Processing Fee Income - POS Revenue Based Financing
-    public static final String FACTOR_RATE_FEE_RECEIVABLE_GL_CODE = "100064"; // Fees Receivable - POS Revenue Based Financing
+    public static final String FACTOR_RATE_FEE_INCOME_GL_CODE = "300012"; // Processing Fee Income - POS Revenue Based
+                                                                          // Financing
+    public static final String FACTOR_RATE_FEE_RECEIVABLE_GL_CODE = "100064"; // Fees Receivable - POS Revenue Based
+                                                                              // Financing
 
     private final JdbcTemplate jdbcTemplate;
     private final GLAccountRepository glAccountRepository;
@@ -594,9 +596,8 @@ public class LOCAccountingHelper {
             return false;
         }
         try {
-            final String sql = "SELECT DISTINCT COALESCE(pl.is_factor_rate_product, false) "
-                    + "FROM m_portfolio_account_associations paa " + "JOIN m_loan la ON la.id = paa.loan_account_id "
-                    + "JOIN m_product_loan pl ON pl.id = la.product_id "
+            final String sql = "SELECT DISTINCT COALESCE(pl.is_factor_rate_product, false) " + "FROM m_portfolio_account_associations paa "
+                    + "JOIN m_loan la ON la.id = paa.loan_account_id " + "JOIN m_product_loan pl ON pl.id = la.product_id "
                     + "WHERE paa.linked_savings_account_id = ? AND paa.association_type_enum = 1 AND paa.is_active = true";
             final List<Boolean> flags = jdbcTemplate.queryForList(sql, Boolean.class, savingsId);
             return flags.size() == 1 && Boolean.TRUE.equals(flags.get(0));
