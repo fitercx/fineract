@@ -34,6 +34,8 @@ import com.crediblex.fineract.portfolio.loc.data.VendorResponse;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditBulkDisbursementService;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditExpiryChangeService;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditExpiryPendingLock;
+import com.crediblex.fineract.portfolio.loc.service.LineOfCreditFacilityStatusChangeService;
+import com.crediblex.fineract.portfolio.loc.service.LineOfCreditFacilityStatusPendingLock;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditReadPlatformService;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditTransactionReadPlatformService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -103,6 +105,8 @@ public class LineOfCreditApiResource {
     private final LineOfCreditBulkDisbursementService bulkDisbursementService;
     private final LineOfCreditExpiryChangeService expiryChangeService;
     private final LineOfCreditExpiryPendingLock expiryPendingLock;
+    private final LineOfCreditFacilityStatusChangeService facilityStatusChangeService;
+    private final LineOfCreditFacilityStatusPendingLock facilityStatusPendingLock;
 
     @GET
     @Path("{clientId}/creditlines/template")
@@ -323,6 +327,84 @@ public class LineOfCreditApiResource {
             }
         }
         final CommandProcessingResult result = this.expiryChangeService.reject(clientId, lineOfCreditId, commandId, rejectionComment);
+        return this.toApiJsonSerializer.serialize(result);
+    }
+
+    @POST
+    @Path("{clientId}/creditlines/{lineOfCreditId}/changefacilitystatus")
+    @Consumes({ MediaType.APPLICATION_JSON })
+    @Produces({ MediaType.APPLICATION_JSON })
+    @Operation(summary = "Request a facility block or unblock", description = "Submits a Blocked or Active status change for checker approval. The facility status is left unchanged until a checker approves.")
+    public String changeFacilityStatus(@PathParam("clientId") final Long clientId, @PathParam("lineOfCreditId") final Long lineOfCreditId,
+            final String requestBody) {
+        final String commandJson = this.facilityStatusChangeService.prepareCommandJson(clientId, lineOfCreditId, requestBody);
+        final CommandWrapper commandRequest = new LineOfCreditCommandWrapperBuilder().changeFacilityStatus(lineOfCreditId, clientId)
+                .withJson(commandJson).build();
+        this.facilityStatusPendingLock.reserve(clientId, lineOfCreditId);
+        boolean keepSlot = false;
+        try {
+            final CommandProcessingResult result;
+            try {
+                result = this.commandsSourceWritePlatformService.logCommandSource(commandRequest);
+            } catch (RuntimeException ex) {
+                final RollbackTransactionNotApprovedException rollback = LineOfCreditExpiryPendingLock.rollbackCause(ex);
+                if (rollback == null) {
+                    throw ex;
+                }
+                keepSlot = true;
+                final Long commandId = rollback.getResult() == null ? null : rollback.getResult().getCommandId();
+                this.facilityStatusPendingLock.attach(lineOfCreditId, commandId);
+                throw ex;
+            }
+            return this.toApiJsonSerializer.serialize(result);
+        } finally {
+            if (!keepSlot) {
+                this.facilityStatusPendingLock.release(lineOfCreditId);
+            }
+        }
+    }
+
+    @GET
+    @Path("{clientId}/creditlines/{lineOfCreditId}/changefacilitystatus/pending")
+    @Produces({ MediaType.APPLICATION_JSON })
+    @Operation(summary = "Pending facility status change", description = "Returns the block or unblock awaiting approval, or an empty object. The facility stays in its current status until approval.")
+    public String pendingFacilityStatusChange(@PathParam("clientId") final Long clientId,
+            @PathParam("lineOfCreditId") final Long lineOfCreditId) {
+        this.context.authenticatedUser().validateHasReadPermission(LineOfCreditApiConstants.LINE_OF_CREDIT);
+        return new Gson().toJson(this.facilityStatusChangeService.pending(clientId, lineOfCreditId));
+    }
+
+    @POST
+    @Path("{clientId}/creditlines/{lineOfCreditId}/changefacilitystatus/{commandId}")
+    @Consumes({ MediaType.APPLICATION_JSON })
+    @Produces({ MediaType.APPLICATION_JSON })
+    @Operation(summary = "Reject a facility status change", description = "Rejects a pending block or unblock. A reason is required. The facility status is left unchanged.")
+    public String rejectFacilityStatusChange(@PathParam("clientId") final Long clientId,
+            @PathParam("lineOfCreditId") final Long lineOfCreditId, @PathParam("commandId") final Long commandId,
+            @QueryParam("command") final String command, final String requestBody) {
+        if (!"reject".equalsIgnoreCase(command)) {
+            throw new PlatformApiDataValidationException("error.msg.lineofcredit.invalid.action",
+                    "The action `" + command + "` is not valid for a facility status change", List.of());
+        }
+        String rejectionComment = null;
+        if (requestBody != null && !requestBody.isBlank()) {
+            final JsonObject body = JsonParser.parseString(requestBody).getAsJsonObject();
+            if (body.has("rejectionComment") && !body.get("rejectionComment").isJsonNull()) {
+                rejectionComment = body.get("rejectionComment").getAsString();
+            }
+        }
+        final CommandProcessingResult result = this.facilityStatusChangeService.reject(clientId, lineOfCreditId, commandId,
+                rejectionComment);
+        return this.toApiJsonSerializer.serialize(result);
+    }
+
+    @DELETE
+    @Path("{clientId}/creditlines/{lineOfCreditId}/changefacilitystatus/{commandId}")
+    @Produces({ MediaType.APPLICATION_JSON })
+    @Operation(summary = "Withdraw a facility status change", description = "The maker withdraws their pending block or unblock. The facility status is left unchanged.")
+    public String withdrawFacilityStatusChange(@PathParam("clientId") final Long clientId,
+            @PathParam("lineOfCreditId") final Long lineOfCreditId, @PathParam("commandId") final Long commandId) {
+        final CommandProcessingResult result = this.facilityStatusChangeService.withdraw(clientId, lineOfCreditId, commandId);
         return this.toApiJsonSerializer.serialize(result);
     }
 

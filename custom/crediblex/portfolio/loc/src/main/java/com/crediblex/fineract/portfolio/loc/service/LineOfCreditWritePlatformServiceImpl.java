@@ -560,6 +560,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
     public CommandProcessingResult increaseCreditLimit(Long lineOfCreditId, JsonCommand command) {
         // Fetch LOC
         final LineOfCredit loc = this.lineOfCreditRepository.findOneWithNotFoundDetection(lineOfCreditId);
+        LineOfCreditFacilityStatusRules.assertLimitChangeAllowed(loc);
 
         // Validate state (allow only ACTIVE or APPROVED to be increased)
         if (loc.getStatus() != LocStatus.ACTIVE && loc.getStatus() != LocStatus.APPROVED) {
@@ -621,6 +622,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
     @Transactional
     public CommandProcessingResult reduceCreditLimit(Long lineOfCreditId, JsonCommand command) {
         final LineOfCredit loc = this.lineOfCreditRepository.findOneWithNotFoundDetection(lineOfCreditId);
+        LineOfCreditFacilityStatusRules.assertLimitChangeAllowed(loc);
 
         if (loc.getStatus() != LocStatus.ACTIVE && loc.getStatus() != LocStatus.APPROVED) {
             throw new PlatformApiDataValidationException("error.msg.loc.reduce.limit.invalid.state",
@@ -694,6 +696,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
     public CommandProcessingResult adjustCreditLimit(Long lineOfCreditId, JsonCommand command) {
         // Fetch LOC
         final LineOfCredit loc = this.lineOfCreditRepository.findOneWithNotFoundDetection(lineOfCreditId);
+        LineOfCreditFacilityStatusRules.assertLimitChangeAllowed(loc);
 
         // Validate state (allow only ACTIVE or APPROVED to have limit adjusted)
         if (loc.getStatus() != LocStatus.ACTIVE && loc.getStatus() != LocStatus.APPROVED) {

@@ -34,6 +34,7 @@ import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepository;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditTransactionType;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditBalanceUpdateService;
+import com.crediblex.fineract.portfolio.loc.service.LineOfCreditFacilityStatusRules;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsAssociatedLoanService;
 import com.google.common.collect.Lists;
 import com.google.gson.JsonElement;
@@ -328,6 +329,17 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
                 new SavingsToLoanTransferBusinessEventListener());
     }
 
+    /**
+     * An invoice approved before the block must still be rejected when disbursement is attempted.
+     */
+    private void rejectDisbursementWhenFacilityBlocked(final Long loanId) {
+        final Optional<LoanLineOfCreditParams> lineOfCreditParams = this.loanLineOfCreditParamsRepository.findByLoanId(loanId);
+        if (lineOfCreditParams == null || lineOfCreditParams.isEmpty() || lineOfCreditParams.get().getLineOfCredit() == null) {
+            return;
+        }
+        LineOfCreditFacilityStatusRules.assertDrawdownAllowed(lineOfCreditParams.get().getLineOfCredit());
+    }
+
     @Transactional
     @Override
     public CommandProcessingResult disburseLoan(final Long loanId, final JsonCommand command, Boolean isAccountTransfer,
@@ -340,6 +352,7 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
 
         // Load loan first to check if it's multi-tranche
         Loan loan = loanAssembler.assembleFrom(loanId);
+        rejectDisbursementWhenFacilityBlocked(loan.getId());
 
         // Validate collection account balance when isShortDisbursal=false (upfront fee collection required)
         validateCollectionAccountForNonShortDisbursal(loan, command);

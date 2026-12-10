@@ -14,6 +14,7 @@ import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditApprovedBuyersRep
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepositoryWrapper;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditTransactionType;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditBalanceUpdateService;
+import com.crediblex.fineract.portfolio.loc.service.LineOfCreditFacilityStatusRules;
 import jakarta.persistence.PersistenceException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -466,6 +467,7 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
 
             LineOfCredit lineOfCredit = lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(lineOfCreditId);
 
+            LineOfCreditFacilityStatusRules.assertDrawdownAllowed(lineOfCredit);
             if (!lineOfCredit.canDrawDown(loan.getExpectedDisbursementDate())) {
                 throw new LineOfCreditIsNotAvailableException(lineOfCredit.getExternalId());
             }

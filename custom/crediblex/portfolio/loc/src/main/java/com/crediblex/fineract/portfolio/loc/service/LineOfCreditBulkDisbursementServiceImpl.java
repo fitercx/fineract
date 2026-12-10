@@ -148,7 +148,10 @@ public class LineOfCreditBulkDisbursementServiceImpl implements LineOfCreditBulk
         // Validate Line of Credit exists and is active
         LineOfCredit lineOfCredit = lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(lineOfCreditId);
 
-        if (lineOfCredit.getStatus() != LocStatus.ACTIVE) {
+        if (lineOfCredit.isBlocked()) {
+            errors.add(ApiParameterError.parameterError("error.msg.line.of.credit.blocked",
+                    "This facility is blocked. New drawdowns cannot be disbursed.", "lineOfCreditId", lineOfCreditId));
+        } else if (lineOfCredit.getStatus() != LocStatus.ACTIVE) {
             errors.add(ApiParameterError.parameterError("error.msg.loc.not.active",
                     "Line of Credit must be in active status for bulk disbursement", "lineOfCreditId", lineOfCreditId));
         }
