@@ -129,6 +129,67 @@ class CredXLoanChargePaidLpiScheduleTest {
         assertThat(charged(emi2)).isEqualByComparingTo("44.76");
     }
 
+    @Test
+    void loan21919_settlementPayingLpiOfTwoEmisKeepsEmi1Paid() {
+        final Loan loan = loan21919();
+
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan);
+
+        assertThat(charged(emi1)).isEqualByComparingTo("499.98");
+        assertThat(penaltyOutstanding(emi1)).isEqualByComparingTo("0");
+        assertThat(emi1.isObligationsMet()).isTrue();
+        assertThat(emi1.getObligationsMetOnDate()).isEqualTo(LocalDate.of(2026, 12, 10));
+        assertThat(charged(emi2)).isEqualByComparingTo("118.44");
+        assertThat(penaltyOutstanding(emi2)).isEqualByComparingTo("0");
+        assertThat(emi2.isObligationsMet()).isFalse();
+        assertThat(charged(emi3)).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void loan21919_nextLpiRunLeavesTheRepairedScheduleAlone() {
+        final Loan loan = loan21919();
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan);
+
+        final Boolean mismatch = ReflectionTestUtils.invokeMethod(service, "hasRepaymentScheduleChargeMismatch", loan);
+
+        assertThat(mismatch).isFalse();
+    }
+
+    @Test
+    void loan21919_mismatchCheckFlagsTheScheduleLeftByTheRowByRowRepair() {
+        // UAT state after the LMS-180 repair: EMI 1 394.70 / 499.98, EMI 2 118.44, EMI 3 105.28.
+        final Loan loan = loan21919();
+        ReflectionTestUtils.setField(emi1, "penaltyCharges", new BigDecimal("394.70"));
+        ReflectionTestUtils.setField(emi2, "penaltyCharges", new BigDecimal("118.44"));
+        ReflectionTestUtils.setField(emi3, "penaltyCharges", new BigDecimal("105.28"));
+
+        final Boolean mismatch = ReflectionTestUtils.invokeMethod(service, "hasRepaymentScheduleChargeMismatch", loan);
+
+        assertThat(mismatch).isTrue();
+    }
+
+    /**
+     * UAT loan 000021919: repayment 966942 on 10 Dec pays EMI 1 in full with its LPI 01 Nov - 09 Dec (39 x 12.82) and
+     * EMI 2's LPI 01 - 09 Dec (9 x 13.16), interest and part of principal.
+     */
+    private Loan loan21919() {
+        emi1 = row(1, "2026-10-01", "2026-11-01", "15598.79", "2643.33");
+        settle(emi1, "15598.79", "2643.33", "499.98");
+        emi2 = row(2, "2026-11-01", "2026-12-01", "16011.11", "2231.01");
+        settle(emi2, "2650.55", "2231.01", "118.44");
+        emi3 = row(3, "2026-12-01", "2027-01-01", "16434.34", "1807.78");
+        final List<LoanCharge> charges = new ArrayList<>();
+        LocalDate day = LocalDate.of(2026, 11, 1);
+        for (int frequency = 1; frequency <= 39; frequency++, day = day.plusDays(1)) {
+            charges.add(lpi(emi1, day.toString(), "12.82", "12.82", "0", frequency));
+        }
+        day = LocalDate.of(2026, 12, 1);
+        for (int frequency = 1; frequency <= 9; frequency++, day = day.plusDays(1)) {
+            charges.add(lpi(emi2, day.toString(), "13.16", "13.16", "0", frequency));
+        }
+        return loan(charges, List.of(repayment("2026-12-10", emi1, emi2)));
+    }
+
     private Loan loan5431() {
         final List<LoanCharge> charges = new ArrayList<>();
         charges.add(lpi(emi1, "2026-10-07", "22.38", "22.38", "0", 1));
