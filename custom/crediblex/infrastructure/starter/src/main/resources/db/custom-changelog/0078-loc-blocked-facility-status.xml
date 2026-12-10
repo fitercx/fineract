@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.1.xsd">
+
+    <changeSet id="lms-177-change-facility-status-permission" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <tableExists tableName="m_permission"/>
+            <sqlCheck expectedResult="0">
+                SELECT COUNT(1) FROM m_permission WHERE code = 'CHANGEFACILITYSTATUS_LINE_OF_CREDIT'
+            </sqlCheck>
+        </preConditions>
+        <comment>Maker permission for blocking or unblocking a Line of Credit. Maker-checker is enabled on this command only.</comment>
+        <insert tableName="m_permission">
+            <column name="grouping" value="portfolio"/>
+            <column name="code" value="CHANGEFACILITYSTATUS_LINE_OF_CREDIT"/>
+            <column name="entity_name" value="LINE_OF_CREDIT"/>
+            <column name="action_name" value="CHANGEFACILITYSTATUS"/>
+            <column name="can_maker_checker" valueBoolean="true"/>
+        </insert>
+    </changeSet>
+
+    <changeSet id="lms-177-change-facility-status-checker-permission" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <tableExists tableName="m_permission"/>
+            <sqlCheck expectedResult="0">
+                SELECT COUNT(1) FROM m_permission WHERE code = 'CHANGEFACILITYSTATUS_LINE_OF_CREDIT_CHECKER'
+            </sqlCheck>
+        </preConditions>
+        <comment>Checker permission for approving or rejecting a Line of Credit block or unblock. Assign this to Senior Ops.</comment>
+        <insert tableName="m_permission">
+            <column name="grouping" value="portfolio"/>
+            <column name="code" value="CHANGEFACILITYSTATUS_LINE_OF_CREDIT_CHECKER"/>
+            <column name="entity_name" value="LINE_OF_CREDIT"/>
+            <column name="action_name" value="CHANGEFACILITYSTATUS_CHECKER"/>
+            <column name="can_maker_checker" valueBoolean="false"/>
+        </insert>
+    </changeSet>
+
+    <changeSet id="lms-177-grant-facility-status-permissions" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <tableExists tableName="m_role_permission"/>
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(1) FROM m_permission WHERE code = 'UPDATE_LINE_OF_CREDIT'
+            </sqlCheck>
+        </preConditions>
+        <comment>Give the new maker and checker permissions to roles that can already update a line of credit.</comment>
+        <sql>
+            INSERT INTO m_role_permission (role_id, permission_id)
+            SELECT rp.role_id, maker.id
+            FROM m_role_permission rp
+            JOIN m_permission existing ON existing.id = rp.permission_id AND existing.code = 'UPDATE_LINE_OF_CREDIT'
+            JOIN m_permission maker ON maker.code = 'CHANGEFACILITYSTATUS_LINE_OF_CREDIT'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM m_role_permission already
+                WHERE already.role_id = rp.role_id AND already.permission_id = maker.id
+            );
+
+            INSERT INTO m_role_permission (role_id, permission_id)
+            SELECT rp.role_id, checker.id
+            FROM m_role_permission rp
+            JOIN m_permission existing ON existing.id = rp.permission_id AND existing.code = 'UPDATE_LINE_OF_CREDIT'
+            JOIN m_permission checker ON checker.code = 'CHANGEFACILITYSTATUS_LINE_OF_CREDIT_CHECKER'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM m_role_permission already
+                WHERE already.role_id = rp.role_id AND already.permission_id = checker.id
+            );
+        </sql>
+    </changeSet>
+
+    <changeSet id="lms-177-facility-status-pending-guard" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <not>
+                <tableExists tableName="m_loc_facility_status_guard"/>
+            </not>
+        </preConditions>
+        <comment>One committed slot per facility so a second block or unblock cannot also become awaiting.</comment>
+        <createTable tableName="m_loc_facility_status_guard">
+            <column name="line_of_credit_id" type="BIGINT">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="command_id" type="BIGINT"/>
+        </createTable>
+    </changeSet>
+
+    <changeSet id="lms-177-register-facility-status-hook" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <tableExists tableName="m_hook"/>
+            <tableExists tableName="m_hook_registered_events"/>
+        </preConditions>
+        <comment>Send CHANGEFACILITYSTATUS to active hooks that already receive Line of Credit events, so LOS gets Blocked and Active.</comment>
+        <sql>
+            INSERT INTO m_hook_registered_events (hook_id, entity_name, action_name)
+            SELECT DISTINCT h.id, 'LINE_OF_CREDIT', 'CHANGEFACILITYSTATUS'
+            FROM m_hook h
+            JOIN m_hook_registered_events re ON re.hook_id = h.id
+            WHERE h.is_active = true
+              AND re.entity_name = 'LINE_OF_CREDIT'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM m_hook_registered_events existing
+                  WHERE existing.hook_id = h.id
+                    AND existing.entity_name = 'LINE_OF_CREDIT'
+                    AND existing.action_name = 'CHANGEFACILITYSTATUS'
+              );
+        </sql>
+    </changeSet>
+
+    <changeSet id="lms-177-loc-report-facility-status" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <tableExists tableName="stretchy_report"/>
+            <sqlCheck expectedResult="1">
+                SELECT COUNT(1) FROM stretchy_report WHERE report_name = 'LOC Expanded Data Report'
+            </sqlCheck>
+        </preConditions>
+        <comment>Expose facility status and a zero available limit while Blocked. The approved facility amount column is unchanged for AECB.</comment>
+        <sql>
+            UPDATE stretchy_report
+            SET report_sql = REPLACE(report_sql,
+                'mloc.approved_credit_facility_amount AS "Facility Amount ",',
+                'mloc.approved_credit_facility_amount AS "Facility Amount ", mloc.activation_status AS "Facility Status", CASE WHEN mloc.activation_status = ''BLOCKED'' THEN 0 ELSE mloc.available_balance END AS "Available Limit",')
+            WHERE report_name = 'LOC Expanded Data Report'
+              AND report_sql NOT LIKE '%Facility Status%';
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

@@ -292,6 +292,13 @@ public class LineOfCredit extends AbstractAuditableWithUTCDateTimeCustom<Long> {
     }
 
     /**
+     * A blocked facility keeps its approved limit and utilization, and refuses every new drawdown.
+     */
+    public boolean isBlocked() {
+        return this.status == LocStatus.BLOCKED;
+    }
+
+    /**
      * Check if the line of credit can be closed.
      */
     public boolean canClose() {
