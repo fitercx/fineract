@@ -60,6 +60,14 @@ public final class PaidOverduePenaltyAttribution {
         final Map<Integer, Money> remaining = new HashMap<>(projectedPenaltyOutstanding);
         final List<Integer> owners = remaining.entrySet().stream().filter(e -> e.getKey() != null && e.getValue() != null)
                 .filter(e -> e.getValue().isLessThanZero()).map(Map.Entry::getKey).sorted().toList();
+        if (owners.isEmpty()) {
+            return shifts;
+        }
+
+        final Map<Integer, Money> relocation = relocateEveryPaidCharge(charges, displayInstallmentNumber, currency);
+        if (!relocation.isEmpty() && balancesEveryRow(projectedPenaltyOutstanding, relocation)) {
+            return relocation;
+        }
 
         for (final Integer owner : owners) {
             Money deficit = remaining.get(owner).negated();
@@ -118,6 +126,54 @@ public final class PaidOverduePenaltyAttribution {
             installment.addToChargePortion(zero, zero, zero, zero, zero, zero, shift.getValue(), zero, zero);
             if (installment.isObligationsMet() && installment.getObligationsMetOnDate() == null) {
                 installment.checkIfRepaymentPeriodObligationsAreMet(lastSettlementDate(loan, installment), currency);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Paid part of every linked LPI charge moved from the row its date puts it on to the row it is linked to. Needed
+     * when one settlement pays LPI of several EMIs: a later EMI's paid days shown on a third row lower that EMI's own
+     * row outstanding, so a row-by-row repair capped by outstanding cannot return all of the earlier EMI's LPI.
+     */
+    private static Map<Integer, Money> relocateEveryPaidCharge(final Collection<LoanCharge> charges,
+            final Function<LoanCharge, Integer> displayInstallmentNumber, final MonetaryCurrency currency) {
+        final Map<Integer, Money> relocation = new HashMap<>();
+        for (final LoanCharge charge : charges) {
+            if (!isPaidLinkedOverduePenalty(charge, currency)) {
+                continue;
+            }
+            final Integer owner = linkedInstallmentNumber(charge);
+            final Integer display = displayInstallmentNumber.apply(charge);
+            if (display == null || display.equals(owner)) {
+                continue;
+            }
+            final Money paid = charge.getAmountPaid(currency);
+            relocation.merge(owner, paid, (left, right) -> left.plus(right));
+            relocation.merge(display, paid.negated(), (left, right) -> left.plus(right));
+        }
+        relocation.values().removeIf(Money::isZero);
+        return relocation;
+    }
+
+    /**
+     * Accepts a relocation only when every touched row ends with LPI outstanding at or above zero and no higher than it
+     * was (rows that were negative end at exactly zero). Legacy schedules whose payments were recorded on the date row
+     * fail this and keep the row-by-row repair.
+     */
+    private static boolean balancesEveryRow(final Map<Integer, Money> projectedPenaltyOutstanding, final Map<Integer, Money> relocation) {
+        for (final Map.Entry<Integer, Money> shift : relocation.entrySet()) {
+            final Money before = projectedPenaltyOutstanding.get(shift.getKey());
+            if (before == null) {
+                return false;
+            }
+            final Money after = before.plus(shift.getValue());
+            if (after.isLessThanZero()) {
+                return false;
+            }
+            final Money ceiling = before.isLessThanZero() ? before.zero() : before;
+            if (after.isGreaterThan(ceiling)) {
+                return false;
             }
         }
         return true;

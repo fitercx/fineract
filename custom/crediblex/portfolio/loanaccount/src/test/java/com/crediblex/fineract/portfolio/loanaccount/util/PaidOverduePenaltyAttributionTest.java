@@ -90,6 +90,51 @@ class PaidOverduePenaltyAttributionTest {
     }
 
     @Test
+    void returnsEveryEmisPaidLpiWhenOneSettlementPaidLpiOfTwoEmis() {
+        // EMI 2's paid 08 Nov sits on EMI 3's row, so EMI 2's row has no outstanding left for EMI 1's 08 Oct.
+        final LoanRepaymentScheduleInstallment emi1 = row(1, "2026-08-31", "2026-10-07", "100.00", "10.00", "10.00");
+        settle(emi1, "100.00", "10.00", "20.00", null);
+        final LoanRepaymentScheduleInstallment emi2 = row(2, "2026-10-07", "2026-11-07", "100.00", "10.00", "20.00");
+        settle(emi2, null, "10.00", "20.00", null);
+        final LoanRepaymentScheduleInstallment emi3 = row(3, "2026-11-07", "2026-12-07", "100.00", "10.00", "10.00");
+        final List<LoanRepaymentScheduleInstallment> schedule = List.of(emi1, emi2, emi3);
+        final Loan loan = loan(schedule,
+                List.of(lpi(emi1, "2026-10-07", "10.00", "10.00"), lpi(emi1, "2026-10-08", "10.00", "10.00"),
+                        lpi(emi2, "2026-11-07", "10.00", "10.00"), lpi(emi2, "2026-11-08", "10.00", "10.00")),
+                List.of(repayment("2026-11-09", emi1, emi2)));
+
+        assertThat(PaidOverduePenaltyAttribution.apply(loan, byDateWindow(schedule))).isTrue();
+
+        assertThat(charged(emi1)).isEqualByComparingTo("20.00");
+        assertThat(emi1.isObligationsMet()).isTrue();
+        assertThat(emi1.getObligationsMetOnDate()).isEqualTo(LocalDate.of(2026, 11, 9));
+        assertThat(charged(emi2)).isEqualByComparingTo("20.00");
+        assertThat(penaltyOutstanding(emi2)).isEqualByComparingTo("0");
+        assertThat(charged(emi3)).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void keepsTheRowByRowRepairWhenALaterEmisLpiWasPaidOnItsDateRow() {
+        // Legacy layout: EMI 2's 08 Nov was paid on EMI 3's row. Moving it to EMI 2 would leave EMI 3 at -10.
+        final LoanRepaymentScheduleInstallment emi1 = row(1, "2026-08-31", "2026-10-07", "100.00", "10.00", "10.00");
+        settle(emi1, "100.00", "10.00", "20.00", null);
+        final LoanRepaymentScheduleInstallment emi2 = row(2, "2026-10-07", "2026-11-07", "100.00", "10.00", "10.00");
+        final LoanRepaymentScheduleInstallment emi3 = row(3, "2026-11-07", "2026-12-07", "100.00", "10.00", "10.00");
+        settle(emi3, null, null, "10.00", null);
+        final List<LoanRepaymentScheduleInstallment> schedule = List.of(emi1, emi2, emi3);
+        final Loan loan = loan(schedule, List.of(lpi(emi1, "2026-10-07", "10.00", "10.00"), lpi(emi1, "2026-10-08", "10.00", "10.00"),
+                lpi(emi2, "2026-11-08", "10.00", "10.00")), List.of());
+
+        assertThat(PaidOverduePenaltyAttribution.apply(loan, byDateWindow(schedule))).isTrue();
+
+        assertThat(charged(emi1)).isEqualByComparingTo("20.00");
+        assertThat(penaltyOutstanding(emi1)).isEqualByComparingTo("0");
+        assertThat(charged(emi2)).isEqualByComparingTo("0");
+        assertThat(charged(emi3)).isEqualByComparingTo("10.00");
+        assertThat(penaltyOutstanding(emi3)).isEqualByComparingTo("0");
+    }
+
+    @Test
     void secondRunIsANoOp() {
         final LoanRepaymentScheduleInstallment emi1 = row(1, "2026-08-31", "2026-10-07", "100.00", "10.00", "22.38");
         settle(emi1, "100.00", "10.00", "44.76", null);
