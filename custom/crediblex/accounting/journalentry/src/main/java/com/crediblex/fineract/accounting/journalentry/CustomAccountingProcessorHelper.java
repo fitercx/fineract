@@ -161,6 +161,11 @@ public class CustomAccountingProcessorHelper extends AccountingProcessorHelper {
             customLoanDTO.setTotalAccruedInterest(customBridgeData.getTotalAccruedInterest());
             customLoanDTO.setTotalInterestCharged(customBridgeData.getTotalInterestCharged());
             customLoanDTO.setTaxLiabilityGLAccountId(customBridgeData.getTaxLiabilityGLAccountId());
+            customLoanDTO.setFactorRateEnabled(customBridgeData.isFactorRateEnabled());
+            customLoanDTO.setFactorRateFeeAmount(
+                    customBridgeData.getFactorRateFeeAmount() != null ? customBridgeData.getFactorRateFeeAmount() : BigDecimal.ZERO);
+            customLoanDTO.setFactorRateTaxAmount(
+                    customBridgeData.getFactorRateTaxAmount() != null ? customBridgeData.getFactorRateTaxAmount() : BigDecimal.ZERO);
         }
 
         return customLoanDTO;

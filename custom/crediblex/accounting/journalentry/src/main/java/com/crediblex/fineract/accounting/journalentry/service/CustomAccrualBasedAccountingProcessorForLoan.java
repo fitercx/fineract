@@ -156,6 +156,9 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
             this.helper.createCreditJournalEntryForLoan(office, currencyCode,
                     AccountingConstants.FinancialActivity.ASSET_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
                     transactionDate, loanTransactionDTO.getAmount());
+        } else if (loanDTO.isFactorRateEnabled()) {
+            postFactorRateDisbursement(loanDTO, office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
+                    loanTransactionDTO.getAmount());
         } else if (loanTransactionDTO.isAccountTransfer()) {
             // For account transfers (disburse to savings):
             // - RBF products: Use GL 200040 directly
@@ -374,7 +377,13 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                 // For repayments: RBF uses GL 300015, Payable Financing uses GL 300017,
                 // Invoice Discounting uses GL 300014. Other products use INCOME_FROM_RECOVERY.
                 GLAccount account;
-                if (locAccountingHelper.isRBFLoanProduct(loanProductId)) {
+                if (loanDTO instanceof CustomLoanDTO factorRateLoan && factorRateLoan.isFactorRateEnabled()) {
+                    account = locAccountingHelper.getFactorRateFeeIncomeGLAccount();
+                    if (account == null) {
+                        account = this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
+                                AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_FEES.getValue(), paymentTypeId);
+                    }
+                } else if (locAccountingHelper.isRBFLoanProduct(loanProductId)) {
                     // Use hardcoded GL 300015 for RBF overdue interest penalty income on repayments
                     account = glAccountRepository.findOneByGlCode("300015").orElse(null);
                     if (account == null) {
@@ -428,7 +437,13 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
             } else if (isIncomeFromFee) {
                 // RBF uses GL 300015. Payable Financing uses GL 300017. Invoice Discounting uses GL 300014.
                 GLAccount account;
-                if (locAccountingHelper.isRBFLoanProduct(loanProductId)) {
+                if (loanDTO instanceof CustomLoanDTO factorRateLoan && factorRateLoan.isFactorRateEnabled()) {
+                    account = locAccountingHelper.getFactorRateFeeIncomeGLAccount();
+                    if (account == null) {
+                        account = this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
+                                AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_FEES.getValue(), paymentTypeId);
+                    }
+                } else if (locAccountingHelper.isRBFLoanProduct(loanProductId)) {
                     // Use hardcoded GL 300015 for RBF overdue interest penalty income
                     account = glAccountRepository.findOneByGlCode("300015").orElse(null);
                     if (account == null) {
@@ -558,6 +573,20 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                     this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                             AccountingConstants.FinancialActivity.ASSET_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
                             transactionId, transactionDate, totalDebitAmount);
+                } else if (loanDTO instanceof CustomLoanDTO factorRateLoan && factorRateLoan.isFactorRateEnabled()) {
+                    GLAccount clearing = locAccountingHelper.getFactorRateClearingGLAccount();
+                    if (clearing != null) {
+                        this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate,
+                                totalDebitAmount, clearing);
+                        log.info("Factor rate repayment debited GL {} for loan {}", LOCAccountingHelper.FACTOR_RATE_CLEARING_GL_CODE,
+                                loanId);
+                    } else {
+                        log.warn("GL {} not found, falling back to LIABILITY_TRANSFER for factor rate loan {}",
+                                LOCAccountingHelper.FACTOR_RATE_CLEARING_GL_CODE, loanId);
+                        this.helper.createDebitJournalEntryForLoan(office, currencyCode,
+                                AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                                transactionId, transactionDate, totalDebitAmount);
+                    }
                 } else if (loanTransactionDTO.isAccountTransfer()) {
                     // For account transfers (repayment from savings to loan):
                     // - RBF products: Use GL 210003 (Working Capital Loan)
@@ -785,12 +814,135 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
             final Office office) {
         final CustomLoanDTO loanDTO = (loanDTOSuper instanceof CustomLoanDTO) ? (CustomLoanDTO) loanDTOSuper : null;
 
-        // For LOC receivable periodic loans, unwind deferred income instead of creating new receivables
-        if (loanDTO != null && loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
+        if (loanDTO != null && loanDTO.isFactorRateEnabled()) {
+            createFactorRateAccrualEntries(loanDTO, loanTransactionDTO, office);
+        } else if (loanDTO != null && loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
+            // For LOC receivable periodic loans, unwind deferred income instead of creating new receivables
             unwindDeferredIncomeForAccrual(loanDTO, loanTransactionDTO, office);
         } else {
             // For non-LOC loans, delegate to parent's standard accrual logic
             super.createJournalEntriesForAccruals(loanDTOSuper, loanTransactionDTO, office);
+        }
+    }
+
+    /**
+     * Factor rate fee is recognised at disbursement as a receivable against deferred income. Each accrual releases
+     * deferred income to processing-fee income. It does not raise a second fee receivable.
+     */
+    private void createFactorRateAccrualEntries(final CustomLoanDTO loanDTO, final LoanTransactionDTO loanTransactionDTO,
+            final Office office) {
+        final Long loanProductId = loanDTO.getLoanProductId();
+        final Long loanId = loanDTO.getLoanId();
+        final String currencyCode = loanDTO.getCurrencyCode();
+        final String transactionId = loanTransactionDTO.getTransactionId();
+        final LocalDate transactionDate = loanTransactionDTO.getTransactionDate();
+        final Long paymentTypeId = loanTransactionDTO.getPaymentTypeId();
+        final boolean adjustment = loanTransactionDTO.getTransactionType().isAccrualAdjustment();
+
+        final BigDecimal interestAmount = loanTransactionDTO.getInterest();
+        if (interestAmount != null && interestAmount.compareTo(BigDecimal.ZERO) > 0) {
+            if (adjustment) {
+                this.helper.createJournalEntriesForLoan(office, currencyCode,
+                        AccountingConstants.AccrualAccountsForLoan.INTEREST_ON_LOANS.getValue(),
+                        AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                        transactionId, transactionDate, interestAmount);
+            } else {
+                this.helper.createJournalEntriesForLoan(office, currencyCode,
+                        AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(),
+                        AccountingConstants.AccrualAccountsForLoan.INTEREST_ON_LOANS.getValue(), loanProductId, paymentTypeId, loanId,
+                        transactionId, transactionDate, interestAmount);
+            }
+        }
+
+        final BigDecimal feesAmount = loanTransactionDTO.getFees();
+        if (feesAmount != null && feesAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount deferredFee = locAccountingHelper.getFactorRateDeferredFeeGLAccount();
+            final GLAccount feeIncome = locAccountingHelper.getFactorRateFeeIncomeGLAccount();
+            if (deferredFee != null && feeIncome != null) {
+                if (adjustment) {
+                    this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feesAmount,
+                            feeIncome);
+                    this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feesAmount,
+                            deferredFee);
+                } else {
+                    this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feesAmount,
+                            deferredFee);
+                    this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feesAmount,
+                            feeIncome);
+                }
+            } else {
+                log.warn("Factor rate deferred fee {} or income {} is missing. Falling back to standard fee accrual for loan {}",
+                        LOCAccountingHelper.FACTOR_RATE_DEFERRED_FEE_GL_CODE, LOCAccountingHelper.FACTOR_RATE_FEE_INCOME_GL_CODE, loanId);
+                if (adjustment) {
+                    this.helper.createJournalEntriesForLoan(office, currencyCode,
+                            AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_FEES.getValue(),
+                            AccountingConstants.AccrualAccountsForLoan.FEES_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                            transactionId, transactionDate, feesAmount);
+                } else {
+                    this.helper.createJournalEntriesForLoan(office, currencyCode,
+                            AccountingConstants.AccrualAccountsForLoan.FEES_RECEIVABLE.getValue(),
+                            AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_FEES.getValue(), loanProductId, paymentTypeId, loanId,
+                            transactionId, transactionDate, feesAmount);
+                }
+            }
+        }
+
+        final BigDecimal penaltiesAmount = loanTransactionDTO.getPenalties();
+        if (penaltiesAmount != null && penaltiesAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount feeIncome = locAccountingHelper.getFactorRateFeeIncomeGLAccount();
+            if (adjustment) {
+                this.helper.createJournalEntriesForLoanCharges(office, currencyCode,
+                        AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_PENALTIES.getValue(),
+                        AccountingConstants.AccrualAccountsForLoan.PENALTIES_RECEIVABLE.getValue(), loanProductId, loanId, transactionId,
+                        transactionDate, penaltiesAmount, loanTransactionDTO.getPenaltyPayments());
+            } else if (feeIncome != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode,
+                        AccountingConstants.AccrualAccountsForLoan.PENALTIES_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                        transactionId, transactionDate, penaltiesAmount);
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, penaltiesAmount,
+                        feeIncome);
+            }
+        }
+    }
+
+    private void postFactorRateDisbursement(final CustomLoanDTO loanDTO, final Office office, final String currencyCode,
+            final Long loanProductId, final Long paymentTypeId, final Long loanId, final String transactionId,
+            final LocalDate transactionDate, final BigDecimal disbursementAmount) {
+        final BigDecimal payableAmount = loanDTO.getNetDisbursalAmount() != null ? loanDTO.getNetDisbursalAmount() : disbursementAmount;
+        final GLAccount payable = locAccountingHelper.getFactorRatePayableGLAccount();
+        if (payable != null && MathUtil.isGreaterThanZero(payableAmount)) {
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, payableAmount,
+                    payable);
+        } else if (MathUtil.isGreaterThanZero(payableAmount)) {
+            log.warn("GL {} not found. Factor rate disbursement for loan {} falls back to LIABILITY_TRANSFER",
+                    LOCAccountingHelper.FACTOR_RATE_PAYABLE_GL_CODE, loanId);
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode,
+                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, payableAmount);
+        }
+
+        final BigDecimal feeAmount = loanDTO.getFactorRateFeeAmount();
+        if (feeAmount != null && feeAmount.compareTo(BigDecimal.ZERO) > 0) {
+            this.helper.createDebitJournalEntryForLoan(office, currencyCode,
+                    AccountingConstants.AccrualAccountsForLoan.FEES_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, feeAmount);
+            final GLAccount deferredFee = locAccountingHelper.getFactorRateDeferredFeeGLAccount();
+            if (deferredFee != null) {
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feeAmount,
+                        deferredFee);
+            } else {
+                log.warn("GL {} not found. Factor rate fee for loan {} was debited to fees receivable without a deferred-income credit",
+                        LOCAccountingHelper.FACTOR_RATE_DEFERRED_FEE_GL_CODE, loanId);
+            }
+        }
+
+        final BigDecimal taxAmount = loanDTO.getFactorRateTaxAmount();
+        if (taxAmount != null && taxAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount vat = glAccountRepository.findOneByGlCode(LOCAccountingHelper.LOC_ACTIVATION_VAT_GL_CODE).orElse(null);
+            if (vat != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
+            }
         }
     }
 

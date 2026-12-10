@@ -169,6 +169,9 @@ public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessi
                     loan.isUpfrontAccrualAccountingEnabledOnLoanProduct(), loan.isPeriodicAccrualAccountingEnabledOnLoanProduct(), false,
                     false, false, null, newTransactionDTOs, null);
 
+            if (loan.isFactorRateEnabled()) {
+                accountingBridgeData.setFactorRateEnabled(true);
+            }
             // Populate LOC receivable flags for proper accounting treatment
             boolean isLocReceivable = loan.getLoanProduct().isEnableLocReceivable()
                     && loan.isPeriodicAccrualAccountingEnabledOnLoanProduct();
