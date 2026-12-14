@@ -19,6 +19,7 @@ import org.apache.fineract.infrastructure.event.business.service.BusinessEventNo
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.Money;
 import org.apache.fineract.portfolio.loanaccount.data.AccountingBridgeLoanTransactionDTO;
+import org.apache.fineract.portfolio.loanaccount.data.AccrualChargeData;
 import org.apache.fineract.portfolio.loanaccount.data.AccrualPeriodData;
 import org.apache.fineract.portfolio.loanaccount.data.AccrualPeriodsData;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
@@ -101,32 +102,46 @@ public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessi
             final Money interestAccruable = MathUtil.nullToZero(period.getInterestAccruable(), currency);
             final Money interestPortion = MathUtil.minus(interestAccruable, period.getInterestAccrued());
             final Money feeAccruable = MathUtil.nullToZero(period.getFeeAccruable(), currency);
-            final Money feePortion = MathUtil.minus(feeAccruable, period.getFeeAccrued());
             final Money penaltyAccruable = MathUtil.nullToZero(period.getPenaltyAccruable(), currency);
-            final Money penaltyPortion = MathUtil.minus(penaltyAccruable, period.getPenaltyAccrued());
-            if (MathUtil.isEmpty(interestPortion) && MathUtil.isEmpty(feePortion) && MathUtil.isEmpty(penaltyPortion)) {
+            // Net (accruable - accrued) lets an over-accrued charge cancel a new one on the transaction portion,
+            // while paid-by rows drop the negative. Accounting then rejects the transaction (LMS-193).
+            final ChargePortions feePortions = splitChargePortions(period, currency, false);
+            final ChargePortions penaltyPortions = splitChargePortions(period, currency, true);
+            final boolean hasAccrual = !MathUtil.isEmpty(interestPortion) || !MathUtil.isEmpty(feePortions.positive)
+                    || !MathUtil.isEmpty(penaltyPortions.positive);
+            final boolean hasAdjustment = !MathUtil.isEmpty(feePortions.excess) || !MathUtil.isEmpty(penaltyPortions.excess);
+            if (!hasAccrual && !hasAdjustment) {
                 continue;
             }
             if (mergeTransactions) {
                 totalInterestPortion = MathUtil.plus(totalInterestPortion, interestPortion);
-                if (progressiveAccrual) {
-                    final Money feeAdjustmentPortion = MathUtil.negate(feePortion);
-                    final Money penaltyAdjustmentPortion = MathUtil.negate(penaltyPortion);
+                if (hasAdjustment) {
                     mergeAdjustTransaction = createOrMergeAccrualTransaction(loan, mergeAdjustTransaction, accrualDate, period,
-                            accrualTransactions, null, feeAdjustmentPortion, penaltyAdjustmentPortion, null, true);
+                            accrualTransactions, null, feePortions.excess, penaltyPortions.excess, null, true);
                 }
-                mergeAccrualTransaction = createOrMergeAccrualTransaction(loan, mergeAccrualTransaction, accrualDate, period,
-                        accrualTransactions, null, feePortion, penaltyPortion, null, false);
+                if (hasAccrual) {
+                    mergeAccrualTransaction = createOrMergeAccrualTransaction(loan, mergeAccrualTransaction, accrualDate, period,
+                            accrualTransactions, null, feePortions.positive, penaltyPortions.positive, null, false);
+                }
             } else {
                 final LocalDate dueDate = period.getDueDate();
                 if (!isFinal && DateUtils.isAfter(dueDate, tillDate) && DateUtils.isBefore(tillDate, accruedTill)) {
                     continue;
                 }
                 final LocalDate periodAccrualDate = DateUtils.isBefore(dueDate, accrualDate) ? dueDate : accrualDate;
-                final LoanTransaction accrualTransaction = addAccrualTransaction(loan, periodAccrualDate, period, interestPortion,
-                        feePortion, penaltyPortion, null, false);
-                if (accrualTransaction != null) {
-                    accrualTransactions.add(accrualTransaction);
+                if (hasAccrual) {
+                    final LoanTransaction accrualTransaction = addAccrualTransaction(loan, periodAccrualDate, period, interestPortion,
+                            feePortions.positive, penaltyPortions.positive, null, false);
+                    if (accrualTransaction != null) {
+                        accrualTransactions.add(accrualTransaction);
+                    }
+                }
+                if (hasAdjustment) {
+                    final LoanTransaction adjustmentTransaction = addAccrualTransaction(loan, periodAccrualDate, period, null,
+                            feePortions.excess, penaltyPortions.excess, null, true);
+                    if (adjustmentTransaction != null) {
+                        accrualTransactions.add(adjustmentTransaction);
+                    }
                 }
             }
             final LoanRepaymentScheduleInstallment installment = loan.fetchRepaymentScheduleInstallment(period.getInstallmentNumber());
@@ -183,6 +198,40 @@ public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessi
             }
 
             this.journalEntryWritePlatformService.createJournalEntriesForLoan(accountingBridgeData);
+        }
+    }
+
+    /**
+     * Positive is what this run should accrue. Excess is what is already accrued above the charge amount and must be
+     * posted as an accrual adjustment, per charge, so the transaction portion matches the paid-by rows.
+     */
+    private ChargePortions splitChargePortions(final AccrualPeriodData period, final MonetaryCurrency currency, final boolean penalty) {
+        Money positive = Money.zero(currency);
+        Money excess = Money.zero(currency);
+        for (AccrualChargeData charge : period.getCharges()) {
+            if (charge.isPenalty() != penalty) {
+                continue;
+            }
+            final Money accruable = MathUtil.nullToZero(charge.getChargeAccruable(), currency);
+            final Money accrued = MathUtil.nullToZero(charge.getChargeAccrued(), currency);
+            final Money delta = MathUtil.minus(accruable, accrued);
+            if (MathUtil.isGreaterThanZero(delta)) {
+                positive = positive.plus(delta);
+            } else if (MathUtil.isLessThanZero(delta)) {
+                excess = excess.plus(MathUtil.negate(delta));
+            }
+        }
+        return new ChargePortions(positive, excess);
+    }
+
+    private static final class ChargePortions {
+
+        private final Money positive;
+        private final Money excess;
+
+        private ChargePortions(final Money positive, final Money excess) {
+            this.positive = positive;
+            this.excess = excess;
         }
     }
 }

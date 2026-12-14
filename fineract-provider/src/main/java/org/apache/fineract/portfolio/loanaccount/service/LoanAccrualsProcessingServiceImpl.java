@@ -87,6 +87,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.lang.NonNull;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -122,9 +123,12 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         List<Loan> loans = loanRepositoryWrapper.findLoansForPeriodicAccrual(AccountingRuleType.ACCRUAL_PERIODIC, tillDate,
                 !isChargeOnDueDate());
         List<Throwable> errors = new ArrayList<>();
+        // One loan's accounting failure marks the surrounding transaction rollback-only. Commit each loan on its own
+        // so the rest of the batch is kept (LMS-193).
+        TransactionTemplate perLoanTransaction = newRequiresNewTransactionTemplate();
         for (Loan loan : loans) {
             try {
-                addPeriodicAccruals(tillDate, loan);
+                perLoanTransaction.executeWithoutResult(status -> addPeriodicAccruals(tillDate, loan));
             } catch (Exception e) {
                 log.error("Failed to add accrual for loan {}", loan.getId(), e);
                 errors.add(e);
@@ -160,12 +164,15 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         List<Future<?>> loanTasks = new ArrayList<>();
 
         FineractContext context = ThreadLocalContextUtil.getContext();
+        // The outer method is @Transactional. A REQUIRED template would join it and one failure would roll every loan
+        // back. REQUIRES_NEW commits each loan before the job reports the failures (LMS-193).
+        final TransactionTemplate perLoanTransaction = newRequiresNewTransactionTemplate();
 
         loans.forEach(outerLoan -> {
             loanTasks.add(taskExecutor.submit(() -> {
                 try {
                     ThreadLocalContextUtil.init(context);
-                    transactionTemplate.executeWithoutResult(status -> {
+                    perLoanTransaction.executeWithoutResult(status -> {
                         Loan loan = loanRepositoryWrapper.findOneWithNotFoundDetection(outerLoan.getId());
                         try {
                             log.debug("Adding accruals for loan '{}'", loan.getId());
@@ -193,6 +200,12 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         if (!errors.isEmpty()) {
             throw new JobExecutionException(errors);
         }
+    }
+
+    private TransactionTemplate newRequiresNewTransactionTemplate() {
+        TransactionTemplate perLoanTransaction = new TransactionTemplate(transactionTemplate.getTransactionManager());
+        perLoanTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return perLoanTransaction;
     }
 
     /**

@@ -12,6 +12,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.fineract.accounting.journalentry.service.JournalEntryWritePlatformService;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
@@ -31,6 +32,7 @@ import org.apache.fineract.portfolio.account.domain.AccountTransferDetailReposit
 import org.apache.fineract.portfolio.account.service.AccountAssociationsReadPlatformService;
 import org.apache.fineract.portfolio.account.service.AccountTransfersWritePlatformService;
 import org.apache.fineract.portfolio.charge.domain.Charge;
+import org.apache.fineract.portfolio.charge.domain.ChargeCalculationType;
 import org.apache.fineract.portfolio.charge.domain.ChargeRepositoryWrapper;
 import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeWaivedException;
 import org.apache.fineract.portfolio.loanaccount.data.AccountingBridgeDataDTO;
@@ -1073,6 +1075,83 @@ class CredXLoanChargeWritePlatformServiceImplTest {
 
         verify(loanAssembler, times(2)).assembleFrom(LOAN_ID);
         verify(loanAccountService, never()).saveAndFlushLoanWithDataIntegrityViolationChecks(any());
+    }
+
+    @Test
+    void restoreAfterPartialBackdatePostsAccrualAdjustmentForOverAccruedLpi() {
+        final LocalDate valueDate = LocalDate.of(2026, 11, 26);
+        final LoanCharge first = accruedLpi("11.47", "0.08219", valueDate, 2);
+        final LoanCharge second = accruedLpi("11.47", "0.08219", valueDate.plusDays(1), 2);
+        when(loan.getLoanCharges()).thenReturn(Set.of(first, second));
+        when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of());
+        when(loan.isPeriodicAccrualAccountingEnabledOnLoanProduct()).thenReturn(true);
+        when(loan.getOffice()).thenReturn(mock(Office.class));
+        when(loan.findExistingTransactionIds()).thenReturn(List.of());
+        when(loan.findExistingReversedTransactionIds()).thenReturn(List.of());
+        when(externalIdFactory.create()).thenReturn(externalId);
+        when(loanAccountingBridgeMapper.deriveAccountingBridgeData(any(), any(), any(), anyBoolean(), eq(loan)))
+                .thenReturn(mock(AccountingBridgeDataDTO.class));
+        when(loanTransactionRepository.saveAndFlush(any(LoanTransaction.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(valueDate);
+
+            credXLoanChargeWritePlatformService.restoreLpiAfterPartialBackdatedRepayment(LOAN_ID, valueDate);
+        }
+
+        final ArgumentCaptor<LoanTransaction> posted = ArgumentCaptor.forClass(LoanTransaction.class);
+        verify(loanTransactionRepository).saveAndFlush(posted.capture());
+        final LoanTransaction adjustment = posted.getValue();
+        assertEquals(LoanTransactionType.ACCRUAL_ADJUSTMENT, adjustment.getTypeOf());
+        assertEquals(valueDate, adjustment.getTransactionDate());
+        assertEquals(0, new BigDecimal("12.70").compareTo(adjustment.getPenaltyChargesPortion()));
+        final BigDecimal paidBySum = adjustment.getLoanChargesPaid().stream().map(LoanChargePaidBy::getAmount).reduce(BigDecimal.ZERO,
+                BigDecimal::add);
+        assertEquals(0, adjustment.getPenaltyChargesPortion().compareTo(paidBySum));
+        assertEquals(2, adjustment.getLoanChargesPaid().size());
+        verify(journalEntryWritePlatformService).createJournalEntriesForLoan(any(AccountingBridgeDataDTO.class));
+        verify(loanAccrualTransactionBusinessEventService).raiseBusinessEventForAccrualTransactions(eq(loan), eq(List.of()));
+    }
+
+    private LoanCharge accruedLpi(final String accruedAmount, final String rate, final LocalDate dueDate, final int installmentNumber) {
+        final LoanCharge charge = mock(LoanCharge.class);
+        final AtomicReference<BigDecimal> amount = new AtomicReference<>(new BigDecimal(accruedAmount));
+        final Money principal = Money.of(monetaryCurrency, new BigDecimal("6230.00"));
+        final Money zero = Money.zero(monetaryCurrency);
+        final LoanRepaymentScheduleInstallment installment = mock(LoanRepaymentScheduleInstallment.class);
+        when(installment.getInstallmentNumber()).thenReturn(installmentNumber);
+        when(installment.getPrincipalOutstanding(any())).thenReturn(principal);
+        when(installment.getInterestOutstanding(any())).thenReturn(zero);
+        final LoanOverdueInstallmentCharge link = mock(LoanOverdueInstallmentCharge.class);
+        when(link.getInstallment()).thenReturn(installment);
+        when(charge.getOverdueInstallmentCharge()).thenReturn(link);
+        when(charge.isActive()).thenReturn(true);
+        when(charge.isWaived()).thenReturn(false);
+        when(charge.isPenaltyCharge()).thenReturn(true);
+        when(charge.isOverdueInstallmentCharge()).thenReturn(true);
+        when(charge.getChargeCalculation()).thenReturn(ChargeCalculationType.PERCENT_OF_AMOUNT);
+        when(charge.getDueLocalDate()).thenReturn(dueDate);
+        when(charge.amountOrPercentage()).thenReturn(new BigDecimal(rate));
+        when(charge.getAmountPaid(any())).thenReturn(zero);
+        when(charge.getAmountWaived(any())).thenReturn(zero);
+        when(charge.getAmountOutstanding(any())).thenReturn(zero);
+        when(charge.getAmount(any())).thenAnswer(invocation -> Money.of(monetaryCurrency, amount.get()));
+        doAnswer(invocation -> {
+            amount.set(new BigDecimal("5.12"));
+            return null;
+        }).when(charge).update(any(), any(), any(), isNull(), any());
+
+        final LoanTransaction accrual = mock(LoanTransaction.class);
+        when(accrual.isReversed()).thenReturn(false);
+        when(accrual.isAccrual()).thenReturn(true);
+        when(accrual.isAccrualAdjustment()).thenReturn(false);
+        final LoanChargePaidBy accrued = mock(LoanChargePaidBy.class);
+        when(accrued.getLoanTransaction()).thenReturn(accrual);
+        when(accrued.getAmount()).thenReturn(new BigDecimal(accruedAmount));
+        final Set<LoanChargePaidBy> paidBy = new HashSet<>();
+        paidBy.add(accrued);
+        when(charge.getLoanChargePaidBySet()).thenReturn(paidBy);
+        return charge;
     }
 
     private LoanCharge overdueOutstanding(final String amount, final LocalDate dueDate) {
