@@ -351,9 +351,14 @@ public class LineOfCreditApiResource {
                 if (rollback == null) {
                     throw ex;
                 }
-                keepSlot = true;
                 final Long commandId = rollback.getResult() == null ? null : rollback.getResult().getCommandId();
-                this.facilityStatusPendingLock.attach(lineOfCreditId, commandId);
+                if (commandId == null) {
+                    // No awaiting command was saved. A guard row with a null command id is held forever.
+                    keepSlot = false;
+                } else {
+                    keepSlot = true;
+                    this.facilityStatusPendingLock.attach(lineOfCreditId, commandId);
+                }
                 throw ex;
             }
             return this.toApiJsonSerializer.serialize(result);

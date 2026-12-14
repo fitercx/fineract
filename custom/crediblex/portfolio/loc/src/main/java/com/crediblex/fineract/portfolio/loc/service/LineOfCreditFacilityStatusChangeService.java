@@ -7,6 +7,7 @@ import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditNoteRepository;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditNoteType;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepositoryWrapper;
 import com.crediblex.fineract.portfolio.loc.exception.LineOfCreditNotFoundException;
+import com.crediblex.fineract.portfolio.loc.infrastructure.event.business.domain.LineOfCreditUpdatedBusinessEvent;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -30,6 +31,8 @@ import org.apache.fineract.infrastructure.core.data.CommandProcessingResultBuild
 import org.apache.fineract.infrastructure.core.exception.PlatformApiDataValidationException;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
+import org.apache.fineract.infrastructure.event.business.service.BusinessEventNotifierService;
+import org.apache.fineract.infrastructure.jobs.service.SchedulerJobRunnerReadService;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.notification.service.NotificationWritePlatformService;
 import org.apache.fineract.useradministration.domain.AppUser;
@@ -57,6 +60,8 @@ public class LineOfCreditFacilityStatusChangeService {
     private final PortfolioCommandSourceWritePlatformService commandsSourceWritePlatformService;
     private final NotificationWritePlatformService notificationWritePlatformService;
     private final LineOfCreditFacilityStatusPendingLock pendingLock;
+    private final BusinessEventNotifierService businessEventNotifierService;
+    private final SchedulerJobRunnerReadService schedulerJobRunnerReadService;
 
     /**
      * Builds the command the checker will approve. The facility status is left unchanged until that approval.
@@ -103,6 +108,7 @@ public class LineOfCreditFacilityStatusChangeService {
         final BigDecimal consumed = summaryAmount(lineOfCredit, true);
         LineOfCreditFacilityStatusRules.apply(lineOfCredit, target);
         this.lineOfCreditRepository.saveAndFlush(lineOfCredit);
+        this.businessEventNotifierService.notifyPostBusinessEvent(new LineOfCreditUpdatedBusinessEvent(lineOfCredit));
 
         final String note = "Status " + oldStatus.name() + " → " + target.name() + ". Reason: " + reason + ". Approved limit: "
                 + plain(approvedLimit) + ". Approved facility amount: " + plain(approvedFacilityAmount) + ". Utilization: "
@@ -125,7 +131,10 @@ public class LineOfCreditFacilityStatusChangeService {
 
         notifyUser(makerId, lineOfCredit.getId(),
                 "Facility status change approved: " + oldStatus.name() + " → " + target.name() + ". " + reason);
-        this.pendingLock.release(lineOfCredit.getId());
+        // The maker's own request has no command id yet. Releasing here would delete the guard before attach().
+        if (command.getCommandId() != null) {
+            this.pendingLock.release(lineOfCredit.getId());
+        }
 
         return new CommandProcessingResultBuilder().withCommandId(command.getCommandId()).withEntityId(lineOfCredit.getId())
                 .withClientId(lineOfCredit.getClient() == null ? null : lineOfCredit.getClient().getId()).with(changes).build();
@@ -204,6 +213,7 @@ public class LineOfCreditFacilityStatusChangeService {
         if (commandSource.getMaker() == null || !currentUser.getId().equals(commandSource.getMaker().getId())) {
             throw validation("validation.msg.loc.status.withdraw.maker", "Only the maker can withdraw this status change.", "commandId");
         }
+        this.schedulerJobRunnerReadService.isUpdatesAllowed();
         this.commandSourceRepository.delete(commandSource);
         this.pendingLock.release(lineOfCreditId);
         return new CommandProcessingResultBuilder().withCommandId(commandId).withEntityId(lineOfCreditId).withClientId(clientId).build();

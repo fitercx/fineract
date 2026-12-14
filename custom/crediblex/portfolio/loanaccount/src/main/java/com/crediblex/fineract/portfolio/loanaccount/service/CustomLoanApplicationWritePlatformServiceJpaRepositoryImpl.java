@@ -317,12 +317,14 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
             if (actualChanges.containsKey(LINE_OF_CREDIT_ID)) {
                 final Long newLineOfCreditId = (Long) actualChanges.get(LINE_OF_CREDIT_ID);
                 if (newLineOfCreditId != null) {
+                    final LineOfCredit newLineOfCredit = lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(newLineOfCreditId);
+                    // Moving a pending application reserves headroom on the destination facility.
+                    LineOfCreditFacilityStatusRules.assertDrawdownAllowed(newLineOfCredit);
 
                     // first undo previous disbursement impact on LOC balance
                     lineOfCreditBalanceUpdateService.computeLocBalance(loanId, originalPrincipal, entity.getLineOfCredit(),
                             originalTransactionDate, LineOfCreditTransactionType.UNDO_DISBURSEMENT);
 
-                    final LineOfCredit newLineOfCredit = lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(newLineOfCreditId);
                     entity.updateLineOfCredit(newLineOfCredit);
 
                     lineOfCreditBalanceUpdateService.computeLocBalance(loanId, originalPrincipal, entity.getLineOfCredit(),
@@ -335,6 +337,9 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
                 }
                 // For repayments, we reduce the LOC balance (i.e. free up credit)
 
+            } else if (principalIncreased(entity.getLoan(), originalPrincipal)) {
+                // A larger principal reserves more headroom on the facility already attached.
+                LineOfCreditFacilityStatusRules.assertDrawdownAllowed(entity.getLineOfCredit());
             }
 
             LineOfCredit lineOfCredit = entity.getLineOfCredit();
@@ -363,6 +368,8 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
                 LineOfCredit lineOfCredit = getLineOfCreditFromCommand(command).orElse(null);
 
                 if (lineOfCredit != null) {
+                    // Attaching a facility to an existing application reserves headroom.
+                    LineOfCreditFacilityStatusRules.assertDrawdownAllowed(lineOfCredit);
                     entity = LoanLineOfCreditParams.fromJson(loan, lineOfCredit, command);
                     loanLocParamsRepository.saveAndFlush(entity);
 
@@ -431,6 +438,14 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
                 }
             }
         }
+    }
+
+    private static boolean principalIncreased(final Loan loan, final BigDecimal originalPrincipal) {
+        if (loan == null || loan.getPrincipal() == null || originalPrincipal == null) {
+            return false;
+        }
+        final BigDecimal updatedPrincipal = loan.getPrincipal().getAmount();
+        return updatedPrincipal != null && updatedPrincipal.compareTo(originalPrincipal) > 0;
     }
 
     private boolean hasAnyLocParam(JsonCommand command) {

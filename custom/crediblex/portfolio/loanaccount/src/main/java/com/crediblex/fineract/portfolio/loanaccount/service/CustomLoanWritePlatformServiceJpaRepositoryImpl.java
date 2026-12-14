@@ -334,7 +334,7 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
      */
     private void rejectDisbursementWhenFacilityBlocked(final Long loanId) {
         final Optional<LoanLineOfCreditParams> lineOfCreditParams = this.loanLineOfCreditParamsRepository.findByLoanId(loanId);
-        if (lineOfCreditParams == null || lineOfCreditParams.isEmpty() || lineOfCreditParams.get().getLineOfCredit() == null) {
+        if (lineOfCreditParams.isEmpty() || lineOfCreditParams.get().getLineOfCredit() == null) {
             return;
         }
         LineOfCreditFacilityStatusRules.assertDrawdownAllowed(lineOfCreditParams.get().getLineOfCredit());
@@ -1018,6 +1018,7 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
 
         for (final SingleDisbursalCommand singleLoanDisbursalCommand : disbursalCommand) {
             Loan loan = this.loanAssembler.assembleFrom(singleLoanDisbursalCommand.getLoanId());
+            rejectDisbursementWhenFacilityBlocked(loan.getId());
             final LocalDate actualDisbursementDate = command.localDateValueOfParameterNamed("actualDisbursementDate");
 
             // validate ActualDisbursement Date Against Expected Disbursement

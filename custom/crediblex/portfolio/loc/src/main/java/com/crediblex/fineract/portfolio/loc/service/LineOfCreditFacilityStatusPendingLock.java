@@ -15,8 +15,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * One committed pending slot per facility. The maker-checker transaction rolls back before the awaiting command row is
- * committed, so the slot has to be saved in its own transaction first.
+ * One pending slot per facility. The maker-checker transaction rolls back before the awaiting command row is committed,
+ * so {@link #reserve} and {@link #attach} commit in their own transaction. {@link #release} joins the caller's
+ * transaction, so a failed approve, reject, or withdraw keeps the slot.
  */
 @Service
 @RequiredArgsConstructor
@@ -64,7 +65,7 @@ public class LineOfCreditFacilityStatusPendingLock {
                 lineOfCreditId);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional
     public void release(final Long lineOfCreditId) {
         this.jdbcTemplate.update("DELETE FROM m_loc_facility_status_guard WHERE line_of_credit_id = ?", lineOfCreditId);
     }

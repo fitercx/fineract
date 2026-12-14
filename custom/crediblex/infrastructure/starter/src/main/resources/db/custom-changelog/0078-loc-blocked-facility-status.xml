@@ -5,6 +5,10 @@
         xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
                         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.1.xsd">
 
+    <!--
+        Release note: activation_status stores LocStatus as its name. Once any facility is BLOCKED, an older image
+        cannot load that row. Unblock all facilities before rolling back to the previous image.
+    -->
     <changeSet id="lms-177-change-facility-status-permission" author="crediblex">
         <preConditions onFail="MARK_RAN">
             <tableExists tableName="m_permission"/>
@@ -46,7 +50,7 @@
                 SELECT COUNT(1) FROM m_permission WHERE code = 'UPDATE_LINE_OF_CREDIT'
             </sqlCheck>
         </preConditions>
-        <comment>Give the new maker and checker permissions to roles that can already update a line of credit.</comment>
+        <comment>Give the maker permission to roles that can already update a line of credit. The checker permission stays unassigned so Senior Ops can be given it separately.</comment>
         <sql>
             INSERT INTO m_role_permission (role_id, permission_id)
             SELECT rp.role_id, maker.id
@@ -56,16 +60,6 @@
             WHERE NOT EXISTS (
                 SELECT 1 FROM m_role_permission already
                 WHERE already.role_id = rp.role_id AND already.permission_id = maker.id
-            );
-
-            INSERT INTO m_role_permission (role_id, permission_id)
-            SELECT rp.role_id, checker.id
-            FROM m_role_permission rp
-            JOIN m_permission existing ON existing.id = rp.permission_id AND existing.code = 'UPDATE_LINE_OF_CREDIT'
-            JOIN m_permission checker ON checker.code = 'CHANGEFACILITYSTATUS_LINE_OF_CREDIT_CHECKER'
-            WHERE NOT EXISTS (
-                SELECT 1 FROM m_role_permission already
-                WHERE already.role_id = rp.role_id AND already.permission_id = checker.id
             );
         </sql>
     </changeSet>
@@ -115,15 +109,55 @@
                 SELECT COUNT(1) FROM stretchy_report WHERE report_name = 'LOC Expanded Data Report'
             </sqlCheck>
         </preConditions>
-        <comment>Expose facility status and a zero available limit while Blocked. The approved facility amount column is unchanged for AECB.</comment>
+        <comment>Append facility status and a zero available limit while Blocked at the end of the select. The approved facility amount column stays where it is for AECB.</comment>
         <sql>
             UPDATE stretchy_report
             SET report_sql = REPLACE(report_sql,
-                'mloc.approved_credit_facility_amount AS "Facility Amount ",',
-                'mloc.approved_credit_facility_amount AS "Facility Amount ", mloc.activation_status AS "Facility Status", CASE WHEN mloc.activation_status = ''BLOCKED'' THEN 0 ELSE mloc.available_balance END AS "Available Limit",')
+                'mlrs.obligations_met_on_date AS "Repayment Date"',
+                'mlrs.obligations_met_on_date AS "Repayment Date", mloc.activation_status AS "Facility Status", CASE WHEN mloc.activation_status = ''BLOCKED'' THEN 0 ELSE mloc.available_balance END AS "Available Limit"')
             WHERE report_name = 'LOC Expanded Data Report'
               AND report_sql NOT LIKE '%Facility Status%';
         </sql>
+    </changeSet>
+
+    <changeSet id="lms-177-loc-report-facility-status-check" author="crediblex">
+        <preConditions onFail="HALT">
+            <or>
+                <sqlCheck expectedResult="0">
+                    SELECT COUNT(1) FROM stretchy_report WHERE report_name = 'LOC Expanded Data Report'
+                </sqlCheck>
+                <sqlCheck expectedResult="1">
+                    SELECT COUNT(1) FROM stretchy_report
+                    WHERE report_name = 'LOC Expanded Data Report'
+                      AND report_sql LIKE '%"Facility Status"%'
+                      AND report_sql LIKE '%"Available Limit"%'
+                      AND strpos(report_sql, '"Repayment Date"') &lt; strpos(report_sql, '"Facility Status"')
+                </sqlCheck>
+            </or>
+        </preConditions>
+        <comment>Fail the migration when the report exists but Facility Status was not appended after Repayment Date.</comment>
+        <sql>SELECT 1;</sql>
+    </changeSet>
+
+    <changeSet id="lms-177-loc-displayed-available-view" author="crediblex">
+        <preConditions onFail="MARK_RAN">
+            <tableExists tableName="m_line_of_credit"/>
+            <not>
+                <viewExists viewName="v_line_of_credit_displayed_balance"/>
+            </not>
+        </preConditions>
+        <comment>SQL read model for Superset and other direct readers. stored available_balance stays approved minus utilization. displayed_available_balance is 0 while BLOCKED.</comment>
+        <sql>
+            CREATE VIEW v_line_of_credit_displayed_balance AS
+            SELECT loc.*,
+                   CASE WHEN loc.activation_status = 'BLOCKED' THEN 0 ELSE loc.available_balance END AS displayed_available_balance
+            FROM m_line_of_credit loc;
+            COMMENT ON VIEW v_line_of_credit_displayed_balance IS
+            'Facility read model. displayed_available_balance is 0 while activation_status is BLOCKED. available_balance remains the stored headroom.';
+        </sql>
+        <rollback>
+            <sql>DROP VIEW IF EXISTS v_line_of_credit_displayed_balance;</sql>
+        </rollback>
     </changeSet>
 
 </databaseChangeLog>

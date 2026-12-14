@@ -555,6 +555,10 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
 
     }
 
+    private static boolean canReviseCreditLimit(final LocStatus status) {
+        return status == LocStatus.ACTIVE || status == LocStatus.APPROVED || status == LocStatus.BLOCKED;
+    }
+
     @Override
     @Transactional
     public CommandProcessingResult increaseCreditLimit(Long lineOfCreditId, JsonCommand command) {
@@ -622,11 +626,10 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
     @Transactional
     public CommandProcessingResult reduceCreditLimit(Long lineOfCreditId, JsonCommand command) {
         final LineOfCredit loc = this.lineOfCreditRepository.findOneWithNotFoundDetection(lineOfCreditId);
-        LineOfCreditFacilityStatusRules.assertLimitChangeAllowed(loc);
 
-        if (loc.getStatus() != LocStatus.ACTIVE && loc.getStatus() != LocStatus.APPROVED) {
+        if (!canReviseCreditLimit(loc.getStatus())) {
             throw new PlatformApiDataValidationException("error.msg.loc.reduce.limit.invalid.state",
-                    "Credit limit can only be reduced when LOC is ACTIVE or APPROVED", "state");
+                    "Credit limit can only be reduced when LOC is ACTIVE, APPROVED, or BLOCKED", "state");
         }
 
         // Validate payload (expects adjustedCreditLimit parameter)
@@ -696,12 +699,11 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
     public CommandProcessingResult adjustCreditLimit(Long lineOfCreditId, JsonCommand command) {
         // Fetch LOC
         final LineOfCredit loc = this.lineOfCreditRepository.findOneWithNotFoundDetection(lineOfCreditId);
-        LineOfCreditFacilityStatusRules.assertLimitChangeAllowed(loc);
 
-        // Validate state (allow only ACTIVE or APPROVED to have limit adjusted)
-        if (loc.getStatus() != LocStatus.ACTIVE && loc.getStatus() != LocStatus.APPROVED) {
+        // A blocked facility can still be reduced. An increase is rejected below.
+        if (!canReviseCreditLimit(loc.getStatus())) {
             throw new PlatformApiDataValidationException("error.msg.loc.adjust.limit.invalid.state",
-                    "Credit limit can only be adjusted when LOC is ACTIVE or APPROVED", "state");
+                    "Credit limit can only be adjusted when LOC is ACTIVE, APPROVED, or BLOCKED", "state");
         }
 
         // Validate payload - expects 'amount' parameter which is the new target limit
@@ -729,7 +731,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
             }
             return new CommandProcessingResultBuilder().withEntityId(lineOfCreditId).with(changes).build();
         } else if (comparison > 0) {
-            // New limit is greater than current - this is an INCREASE
+            LineOfCreditFacilityStatusRules.assertLimitChangeAllowed(loc);
             return performCreditLimitIncrease(loc, newTargetLimit, currentCreditLimit, transactionDate, command);
         } else {
             // New limit is less than current - this is a DECREASE

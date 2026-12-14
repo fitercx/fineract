@@ -3,6 +3,11 @@ package com.crediblex.fineract.portfolio.loc.data;
 import lombok.Getter;
 import org.apache.fineract.infrastructure.core.data.EnumOptionData;
 
+/**
+ * Facility activation status. {@code LineOfCredit} stores this with {@code @Enumerated(STRING)}, so the database holds
+ * the enum name. {@code BLOCKED} is new. Unblock all facilities before rolling back to an image that does not contain
+ * it, or entity loading and {@code LocStatus.valueOf} fail for those rows.
+ */
 public enum LocStatus {
 
     SUBMITTED(50, "status.submitted"), APPROVED(150, "status.approved"), ACTIVE(200, "status.active"), BLOCKED(250,
