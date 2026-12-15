@@ -134,8 +134,8 @@ public class LineOfCreditExpiryChangeService {
         lineOfCredit.setStatus(status);
         this.lineOfCreditRepository.saveAndFlush(lineOfCredit);
         this.lineOfCreditNoteRepository.save(new LineOfCreditNote(lineOfCredit, comment, LineOfCreditNoteType.EXPIRY_DATE_CHANGE));
-        // Queued on this transaction. Maker submit rolls the transaction back, so LOS only receives a committed
-        // approval.
+        // Stored on this transaction and posted to the external event store just before commit. The maker's
+        // provisional run is rolled back, which discards it, so only a committed approval reaches LOS.
         this.businessEventNotifierService.notifyPostBusinessEvent(new LineOfCreditUpdatedBusinessEvent(lineOfCredit));
 
         final Map<String, Object> changes = new LinkedHashMap<>();
