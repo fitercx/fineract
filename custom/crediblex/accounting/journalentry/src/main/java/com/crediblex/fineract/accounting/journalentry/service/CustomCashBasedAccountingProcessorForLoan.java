@@ -175,6 +175,9 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
             this.helper.createCreditJournalEntryForLoan(office, currencyCode,
                     AccountingConstants.FinancialActivity.ASSET_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
                     transactionDate, loanTransactionDTO.getAmount());
+        } else if (loanDTO.isFactorRateEnabled()) {
+            postFactorRateDisbursement(loanDTO, office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
+                    loanTransactionDTO.getAmount());
         } else if (loanTransactionDTO.isAccountTransfer()) {
             // For account transfers (disburse to savings):
             // - RBF products: Use GL 200040 directly
@@ -405,6 +408,16 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
             this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                     AccountingConstants.FinancialActivity.ASSET_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
                     transactionDate, totalDebitAmount);
+        } else if (loanDTO instanceof CustomLoanDTO factorRateLoan && factorRateLoan.isFactorRateEnabled()) {
+            GLAccount clearing = locAccountingHelper.getFactorRateClearingGLAccount();
+            if (clearing != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, totalDebitAmount,
+                        clearing);
+            } else {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode,
+                        AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                        transactionId, transactionDate, totalDebitAmount);
+            }
         } else if (loanTransactionDTO.isAccountTransfer()) {
             // For account transfers (repayment from savings to loan):
             // - RBF products: Use GL 210003 (Working Capital Loan)
@@ -539,5 +552,43 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
             log.debug("CustomCashBasedAccountingProcessorForLoan: Error checking foreclosure charge: {}", e.getMessage());
         }
         return false;
+    }
+
+    private void postFactorRateDisbursement(final CustomLoanDTO loanDTO, final Office office, final String currencyCode,
+            final Long loanProductId, final Long paymentTypeId, final Long loanId, final String transactionId,
+            final LocalDate transactionDate, final BigDecimal disbursementAmount) {
+        final BigDecimal payableAmount = loanDTO.getNetDisbursalAmount() != null ? loanDTO.getNetDisbursalAmount() : disbursementAmount;
+        final GLAccount payable = locAccountingHelper.getFactorRatePayableGLAccount();
+        if (payable != null && MathUtil.isGreaterThanZero(payableAmount)) {
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, payableAmount,
+                    payable);
+        } else if (MathUtil.isGreaterThanZero(payableAmount)) {
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode,
+                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, payableAmount);
+        }
+
+        final BigDecimal feeAmount = loanDTO.getFactorRateFeeAmount();
+        if (feeAmount != null && feeAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount feeReceivable = locAccountingHelper.getFactorRateFeeReceivableGLAccount();
+            final GLAccount deferredFee = locAccountingHelper.getFactorRateDeferredFeeGLAccount();
+            if (feeReceivable != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feeAmount,
+                        feeReceivable);
+            }
+            if (deferredFee != null) {
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feeAmount,
+                        deferredFee);
+            }
+        }
+
+        final BigDecimal taxAmount = loanDTO.getFactorRateTaxAmount();
+        if (taxAmount != null && taxAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount vat = glAccountRepository.findOneByGlCode(LOCAccountingHelper.LOC_ACTIVATION_VAT_GL_CODE).orElse(null);
+            if (vat != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
+            }
+        }
     }
 }
