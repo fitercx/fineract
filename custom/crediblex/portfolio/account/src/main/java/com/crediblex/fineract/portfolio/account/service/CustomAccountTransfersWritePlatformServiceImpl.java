@@ -600,6 +600,9 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
         return transferTransactionId;
     }
 
+    /**
+     * A null client, including a group or GSIM savings account, is not an internal transfer.
+     */
     private static boolean isSameClient(final SavingsAccount fromSavingsAccount, final SavingsAccount toSavingsAccount) {
         if (fromSavingsAccount.getClient() == null || toSavingsAccount.getClient() == null) {
             return false;
