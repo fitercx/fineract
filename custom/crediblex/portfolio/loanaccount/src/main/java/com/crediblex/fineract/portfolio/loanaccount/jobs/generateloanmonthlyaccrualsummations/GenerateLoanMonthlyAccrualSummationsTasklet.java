@@ -97,7 +97,7 @@ public class GenerateLoanMonthlyAccrualSummationsTasklet implements Tasklet {
         this.jdbcTemplate.update(sql, (Object[]) loanIDs);
     }
 
-    private void ensureLastDayPeriodicAccrualRunFinished(final LocalDate lastDayOfClosedMonth) {
+    private void ensureLastDayPeriodicAccrualRunFinished(final LocalDate lastDayOfClosedMonth) throws JobExecutionException {
         final LocalDateTime earliestStart = lastDayOfClosedMonth.atTime(PERIODIC_ACCRUAL_EARLIEST_START)
                 .atZone(DateUtils.getDateTimeZoneOfTenant()).withZoneSameInstant(DateUtils.getSystemZoneId()).toLocalDateTime();
         final String sql = """
