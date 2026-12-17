@@ -80,6 +80,11 @@ public final class EarlyClosureChargeSupport {
         }
         final List<LoanCharge> existingCharges = collectableCharges(loan, charge.get());
         if (existingCharges.isEmpty()) {
+            // A row that is not collectable was removed or waived. Do not put the product fee back.
+            // No row at all still auto-applies, which is the LMS-141 path for loans that never had the fee.
+            if (hasEarlySettlementChargeRow(loan, charge.get())) {
+                return Preview.none();
+            }
             return new Preview(true, charge.get().getId(), maxAmount, maxAmount, maxAmount, false);
         }
         final BigDecimal quotedAmount = scale(currency, sumOutstanding(currency, existingCharges));
@@ -199,6 +204,43 @@ public final class EarlyClosureChargeSupport {
         return requested;
     }
 
+    /**
+     * Loan creation omitted the product early-settlement fee. Store an inactive zero-amount row so foreclosure can tell
+     * that omission from a loan that never had the fee and should still auto-apply it.
+     */
+    public static void recordOmission(final Loan loan) {
+        final Optional<Charge> productCharge = findProductCharge(loan);
+        if (productCharge.isEmpty()) {
+            return;
+        }
+        if (loan.getLoanCharges() != null && hasEarlySettlementChargeRow(loan, productCharge.get())) {
+            return;
+        }
+        LocalDate dueDate = loan.getExpectedDisbursedOnLocalDate();
+        if (dueDate == null) {
+            dueDate = loan.getSubmittedOnDate();
+        }
+        if (dueDate == null) {
+            dueDate = DateUtils.getBusinessLocalDate();
+        }
+        final LoanCharge marker = new LoanCharge(loan, productCharge.get(), BigDecimal.ZERO, BigDecimal.ZERO, null, null, dueDate, null,
+                null, BigDecimal.ZERO, ExternalId.empty(), loan.isFactorRateEnabled(), loan.getFactorRate());
+        marker.setActive(false);
+        marker.setOutstandingAmount(BigDecimal.ZERO);
+        loan.attachUnprocessedCharge(marker);
+    }
+
+    /**
+     * Takes an unpaid early-settlement fee off an active loan and leaves the inactive row in place. Foreclosure then
+     * treats the fee as declined instead of adding it again.
+     */
+    public static void inactivateUnpaid(final Loan loan, final LoanCharge charge) {
+        removeUnpaidChargeFromSchedule(loan, charge);
+        charge.setActive(false);
+        charge.setOutstandingAmount(BigDecimal.ZERO);
+        loan.updateLoanSummaryDerivedFields();
+    }
+
     public static boolean isEarlySettlementCharge(final Charge charge) {
         if (charge == null || !charge.isActive() || charge.isDeleted() || charge.isPenalty() || !charge.isLoanCharge()) {
             return false;
@@ -210,6 +252,18 @@ public final class EarlyClosureChargeSupport {
         final String lowerName = name.toLowerCase();
         return lowerName.contains("foreclosure") || lowerName.contains("early settlement") || lowerName.contains("prepayment")
                 || lowerName.contains("early closure");
+    }
+
+    private static boolean hasEarlySettlementChargeRow(final Loan loan, final Charge charge) {
+        if (loan.getCharges() == null || charge.getId() == null) {
+            return false;
+        }
+        for (final LoanCharge loanCharge : loan.getCharges()) {
+            if (loanCharge != null && loanCharge.getCharge() != null && charge.getId().equals(loanCharge.getCharge().getId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Optional<Charge> findProductCharge(final Loan loan) {

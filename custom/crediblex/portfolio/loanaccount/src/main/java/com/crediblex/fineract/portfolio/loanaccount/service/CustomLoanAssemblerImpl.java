@@ -2,10 +2,12 @@ package com.crediblex.fineract.portfolio.loanaccount.service;
 
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanLineOfCreditParams;
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanLineOfCreditParamsRepository;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport;
 import java.util.Optional;
 import org.apache.fineract.infrastructure.accountnumberformat.domain.AccountNumberFormatRepositoryWrapper;
 import org.apache.fineract.infrastructure.codes.domain.CodeValueRepositoryWrapper;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
+import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
 import org.apache.fineract.organisation.holiday.domain.HolidayRepository;
@@ -87,6 +89,13 @@ public class CustomLoanAssemblerImpl extends LoanAssemblerImpl {
         loanAccount.getSummary().setReceivableLineOfCredit(
                 lineOfCreditParams.isPresent() && lineOfCreditParams.get().getLineOfCredit().getProductType().isReceivable());
         return loanAccount;
+    }
+
+    @Override
+    public Loan assembleFrom(final JsonCommand command) {
+        final Loan loan = super.assembleFrom(command);
+        EarlyClosureChargeSupport.recordOmission(loan);
+        return loan;
     }
 
 }

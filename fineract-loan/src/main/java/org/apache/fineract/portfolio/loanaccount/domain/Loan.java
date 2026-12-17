@@ -730,6 +730,21 @@ public class Loan extends AbstractAuditableWithUTCDateTimeCustom<Long> {
     }
 
     /**
+     * Attaches a charge without schedule processing or a summary update. {@link #getCharges()} returns a detached empty
+     * set when this loan was created with no charges, so callers cannot add a marker through that collection.
+     */
+    public void attachUnprocessedCharge(final LoanCharge loanCharge) {
+        if (loanCharge == null) {
+            return;
+        }
+        loanCharge.update(this);
+        if (this.charges == null) {
+            this.charges = new HashSet<>();
+        }
+        this.charges.add(loanCharge);
+    }
+
+    /**
      * Creates a loanTransaction for "Apply Charge Event" with transaction date set to "suppliedTransactionDate". The
      * newly created transaction is also added to the Loan on which this method is called.
      *
