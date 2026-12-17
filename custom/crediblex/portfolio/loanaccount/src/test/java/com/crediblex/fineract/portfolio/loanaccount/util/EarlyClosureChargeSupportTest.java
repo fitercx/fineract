@@ -117,6 +117,23 @@ class EarlyClosureChargeSupportTest {
     }
 
     @Test
+    void feeRemovedAtCreationIsNotChargedOnForeclosure() {
+        final Charge productCharge = productCharge("Early Settlement Fee");
+        final LoanCharge removed = loanCharge(productCharge, FORECLOSURE_DATE, "500.00");
+        when(removed.isActive()).thenReturn(false);
+        final Loan loan = loanWithCharge(productCharge, new BigDecimal("50000.00"), List.of(removed));
+
+        final EarlyClosureChargeSupport.Preview preview = EarlyClosureChargeSupport.preview(loan, FORECLOSURE_DATE);
+
+        assertThat(preview.applicable()).isFalse();
+        assertThat(preview.amountToAdd()).isEqualByComparingTo("0");
+
+        EarlyClosureChargeSupport.apply(loan, FORECLOSURE_DATE, null);
+
+        verify(loan, never()).addLoanCharge(any(LoanCharge.class));
+    }
+
+    @Test
     void earlyForeclosurePreviewsTheCapWhenTheProductChargeIsNotYetOnTheLoan() {
         final Loan loan = loanWithEarlySettlementCharge(new BigDecimal("50000.00"), List.of());
 

@@ -299,7 +299,7 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
             }
         }
 
-        if (reprocessRequired) {
+        if (reprocessRequired && !skipRepaymentReprocessForAddedCharge(loanCharge)) {
             if (loan.isProgressiveSchedule() && loan.hasChargeOffTransaction() && loan.hasAccelerateChargeOffStrategy()) {
                 final ScheduleGeneratorDTO scheduleGeneratorDTO = loanUtilService.buildScheduleGeneratorDTO(loan, null);
                 loanScheduleService.regenerateRepaymentSchedule(loan, scheduleGeneratorDTO);
@@ -957,6 +957,14 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
      */
     protected boolean shouldReprocessTransactionsAfterOverdueChargeApply(final Loan loan) {
         return true;
+    }
+
+    /**
+     * Hook for subclasses. When {@code true}, adding this charge does not replay repayments onto it, so a new fee stays
+     * unpaid. Default {@code false} preserves upstream Fineract behaviour.
+     */
+    protected boolean skipRepaymentReprocessForAddedCharge(final LoanCharge loanCharge) {
+        return false;
     }
 
     private boolean isPenaltyChargeApplicableForLoan(final Loan loan) {

@@ -8,6 +8,7 @@ import com.crediblex.fineract.portfolio.loanaccount.domain.LoanLineOfCreditParam
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanLineOfCreditParamsRepository;
 import com.crediblex.fineract.portfolio.loanaccount.domain.transactionprocessor.CredXTargetedLoanChargeRefundProcessor;
 import com.crediblex.fineract.portfolio.loanaccount.repository.CustomLoanChargeRepository;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport;
 import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LoanChargeSettlementUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
@@ -69,6 +70,7 @@ import org.apache.fineract.portfolio.account.service.AccountTransfersWritePlatfo
 import org.apache.fineract.portfolio.charge.domain.Charge;
 import org.apache.fineract.portfolio.charge.domain.ChargeRepositoryWrapper;
 import org.apache.fineract.portfolio.charge.domain.ChargeTimeType;
+import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeDeletedException;
 import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBePayedException;
 import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeWaivedException;
 import org.apache.fineract.portfolio.loanaccount.api.LoanApiConstants;
@@ -255,6 +257,34 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         this.officeRepositoryWrapper = officeRepositoryWrapper;
         this.loanArrearsAgingService = loanArrearsAgingService;
         this.loanDownPaymentTransactionValidator = loanDownPaymentTransactionValidator;
+    }
+
+    @Override
+    protected boolean skipRepaymentReprocessForAddedCharge(final LoanCharge loanCharge) {
+        return loanCharge != null && EarlyClosureChargeSupport.isEarlySettlementCharge(loanCharge.getCharge());
+    }
+
+    @Override
+    @Transactional
+    public CommandProcessingResult deleteLoanCharge(final Long loanId, final Long loanChargeId, final JsonCommand command) {
+        final Loan loan = this.loanAssembler.assembleFrom(loanId);
+        checkClientOrGroupActive(loan);
+        final LoanCharge loanCharge = retrieveLoanChargeBy(loanId, loanChargeId);
+        final boolean earlySettlement = EarlyClosureChargeSupport.isEarlySettlementCharge(loanCharge.getCharge());
+        final boolean canDecline = loan.getStatus().isActive() || loan.getStatus().isOverpaid()
+                || loan.getStatus().isSubmittedAndPendingApproval();
+        if (earlySettlement && canDecline) {
+            if (loanCharge.getAmountPaid(loan.getCurrency()).isGreaterThanZero() || loanCharge.isPaid()) {
+                throw new LoanChargeCannotBeDeletedException(
+                        LoanChargeCannotBeDeletedException.LoanChargeCannotBeDeletedReason.ALREADY_PAID, loanCharge.getId());
+            }
+            EarlyClosureChargeSupport.inactivateUnpaid(loan, loanCharge);
+            this.loanRepositoryWrapper.save(loan);
+            return new CommandProcessingResultBuilder().withCommandId(command.commandId()).withEntityId(loanChargeId)
+                    .withOfficeId(loan.getOfficeId()).withClientId(loan.getClientId()).withGroupId(loan.getGroupId()).withLoanId(loanId)
+                    .build();
+        }
+        return super.deleteLoanCharge(loanId, loanChargeId, command);
     }
 
     @Override
