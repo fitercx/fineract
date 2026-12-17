@@ -904,7 +904,7 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
                         && !DateUtils.isEqual(loan.getAccruedTill(), installment.getDueDate()));
     }
 
-    private LocalDate getDateForRangeCalculation(LoanTransaction loanTransaction, boolean isChargeAccrualBasedOnSubmittedOnDate) {
+    protected LocalDate getDateForRangeCalculation(LoanTransaction loanTransaction, boolean isChargeAccrualBasedOnSubmittedOnDate) {
         // check config for charge accrual date and return date
         return isChargeAccrualBasedOnSubmittedOnDate && !loanTransaction.getLoanChargesPaid().isEmpty()
                 ? loanTransaction.getLoanChargesPaid().stream().findFirst().get().getLoanCharge().getEffectiveDueDate()
@@ -1257,7 +1257,7 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         return null;
     }
 
-    private boolean isChargeOnDueDate() {
+    protected boolean isChargeOnDueDate() {
         final String chargeAccrualDateType = configurationDomainService.getAccrualDateConfigForCharge();
         return !ACCRUAL_ON_CHARGE_SUBMITTED_ON_DATE.equalsIgnoreCase(chargeAccrualDateType);
     }

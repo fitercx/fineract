@@ -28,6 +28,8 @@ import com.crediblex.fineract.integration.odoo.service.OdooJournalEntryService;
 import com.crediblex.fineract.integration.odoo.service.SlackNotificationService;
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanMonthlyAccrualJobAudit;
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanMonthlyAccrualJobAuditRepository;
+import com.crediblex.fineract.portfolio.loanaccount.service.BackdatedClosureAccrualAlertService;
+import com.crediblex.fineract.portfolio.loanaccount.service.BackdatedClosureAccrualAlertService.PendingAlert;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -60,6 +62,7 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     private final GLAccountRepository glAccountRepository;
     private final JdbcTemplate jdbcTemplate;
     private final LOCAccountingHelper locAccountingHelper;
+    private final BackdatedClosureAccrualAlertService backdatedClosureAccrualAlertService;
 
     // Optional: Slack notification service (only available if slack.enabled=true)
     private SlackNotificationService slackNotificationService;
@@ -89,12 +92,16 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
 
     private static final String ODOO_ACCRUAL_JOURNAL_CODE = "ACCR";
     private static final String ODOO_EARLY_CLOSURE_JOURNAL_CODE = "BNK8";
+    private static final int MAX_CLOSURE_REVERSAL_ALERTS_PER_RUN = 40;
 
     @Override
     public RepeatStatus execute(StepContribution contribution, ChunkContext chunkContext) throws Exception {
         log.info("Starting Odoo Journal Entries Sync Job execution...");
 
         try {
+            // Step 0: Tell finance about summed accruals that a backdated closure reversed
+            sendClosureAccrualReversalAlerts();
+
             // Step 1: Process unposted loan accrual summations and create journal entries
             processLoanAccrualJournalEntries();
 
@@ -321,6 +328,28 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
         } catch (Exception e) {
             log.warn("Could not check LOC type for loan {}; leaving its journal entries pending", loanId, e);
             return true;
+        }
+    }
+
+    /**
+     * Rows stay unsent when Slack is disabled or fails, so they go out on a later run. Capped per run to stay within
+     * Slack's 50-block message limit.
+     */
+    private void sendClosureAccrualReversalAlerts() {
+        if (slackNotificationService == null) {
+            return;
+        }
+        try {
+            final List<PendingAlert> pending = backdatedClosureAccrualAlertService.findPending(MAX_CLOSURE_REVERSAL_ALERTS_PER_RUN);
+            if (pending.isEmpty()) {
+                return;
+            }
+            if (slackNotificationService.sendClosureAccrualReversalNotification(pending.stream().map(PendingAlert::toSlackLine).toList())) {
+                backdatedClosureAccrualAlertService.markAlerted(pending.stream().map(PendingAlert::id).toList());
+                log.info("Alerted finance about {} accrual(s) reversed by backdated closures", pending.size());
+            }
+        } catch (Exception e) {
+            log.error("Closure accrual reversal alert failed; it will be retried on the next run", e);
         }
     }
 
