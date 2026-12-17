@@ -7,6 +7,7 @@ import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditNoteRepository;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditNoteType;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepositoryWrapper;
 import com.crediblex.fineract.portfolio.loc.exception.LineOfCreditNotFoundException;
+import com.crediblex.fineract.portfolio.loc.infrastructure.event.business.domain.LineOfCreditUpdatedBusinessEvent;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -32,6 +33,7 @@ import org.apache.fineract.infrastructure.core.data.CommandProcessingResultBuild
 import org.apache.fineract.infrastructure.core.exception.PlatformApiDataValidationException;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
+import org.apache.fineract.infrastructure.event.business.service.BusinessEventNotifierService;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.notification.service.NotificationWritePlatformService;
 import org.apache.fineract.useradministration.domain.AppUser;
@@ -60,6 +62,7 @@ public class LineOfCreditExpiryChangeService {
     private final PortfolioCommandSourceWritePlatformService commandsSourceWritePlatformService;
     private final NotificationWritePlatformService notificationWritePlatformService;
     private final LineOfCreditExpiryPendingLock expiryPendingLock;
+    private final BusinessEventNotifierService businessEventNotifierService;
 
     public String prepareCommandJson(final Long clientId, final Long lineOfCreditId, final String rawJson) {
         final LineOfCredit lineOfCredit = loadForClient(clientId, lineOfCreditId);
@@ -131,6 +134,9 @@ public class LineOfCreditExpiryChangeService {
         lineOfCredit.setStatus(status);
         this.lineOfCreditRepository.saveAndFlush(lineOfCredit);
         this.lineOfCreditNoteRepository.save(new LineOfCreditNote(lineOfCredit, comment, LineOfCreditNoteType.EXPIRY_DATE_CHANGE));
+        // Stored on this transaction and posted to the external event store just before commit. The maker's
+        // provisional run is rolled back, which discards it, so only a committed approval reaches LOS.
+        this.businessEventNotifierService.notifyPostBusinessEvent(new LineOfCreditUpdatedBusinessEvent(lineOfCredit));
 
         final Map<String, Object> changes = new LinkedHashMap<>();
         changes.put("endDate", newEndDate.format(ISO));
