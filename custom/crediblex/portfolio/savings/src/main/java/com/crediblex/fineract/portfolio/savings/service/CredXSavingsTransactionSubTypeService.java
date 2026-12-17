@@ -61,6 +61,14 @@ public class CredXSavingsTransactionSubTypeService {
         markSubType(savingsTransactionId, CredXSavingsTransactionSubType.EMI_TRANSFER);
     }
 
+    public void markInternalTransferWithdrawal(final Long savingsTransactionId) {
+        markSubType(savingsTransactionId, CredXSavingsTransactionSubType.INTERNAL_TRANSFER);
+    }
+
+    public void markInternalTransferDeposit(final Long savingsTransactionId) {
+        markSubType(savingsTransactionId, CredXSavingsTransactionSubType.INTERNAL_TRANSFER, DEPOSIT_TRANSACTION_TYPE);
+    }
+
     /**
      * Marks the linked-savings deposit created by the foreclosure prepaid-income undo. This semantic marker is kept
      * separate from normal deposits and LPI refunds so repayment, LPI reprocessing, and foreclosure accounting retain

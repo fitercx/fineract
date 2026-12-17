@@ -47,4 +47,15 @@ class CredXSavingsTransactionSubTypeServiceTest {
         verify(jdbcTemplate).update(contains("transaction_type_enum = ?"), eq(CredXSavingsTransactionSubType.FORECLOSURE_REFUND.getValue()),
                 eq(21896L), eq(1));
     }
+
+    @Test
+    void marksInternalTransferOnTheWithdrawalAndTheDeposit() {
+        transactionSubTypeService.markInternalTransferWithdrawal(24840L);
+        transactionSubTypeService.markInternalTransferDeposit(24841L);
+
+        verify(jdbcTemplate).update(contains("transaction_type_enum = ?"), eq(CredXSavingsTransactionSubType.INTERNAL_TRANSFER.getValue()),
+                eq(24840L), eq(2));
+        verify(jdbcTemplate).update(contains("transaction_type_enum = ?"), eq(CredXSavingsTransactionSubType.INTERNAL_TRANSFER.getValue()),
+                eq(24841L), eq(1));
+    }
 }
