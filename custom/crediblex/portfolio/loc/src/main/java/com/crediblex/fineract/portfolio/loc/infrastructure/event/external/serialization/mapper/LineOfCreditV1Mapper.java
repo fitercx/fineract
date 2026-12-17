@@ -1,6 +1,7 @@
 package com.crediblex.fineract.portfolio.loc.infrastructure.event.external.serialization.mapper;
 
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
+import com.crediblex.fineract.portfolio.loc.service.LineOfCreditFacilityStatusRules;
 import java.time.format.DateTimeFormatter;
 import org.apache.fineract.avro.loc.v1.LineOfCreditDataV1;
 import org.springframework.stereotype.Component;
@@ -16,7 +17,7 @@ public class LineOfCreditV1Mapper {
                 .setClientId(loc.getClient() != null ? loc.getClient().getId() : null)
                 .setProductType(loc.getProductType() != null ? loc.getProductType().name() : null).setMaximumAmount(loc.getMaximumAmount())
                 .setApprovedCreditFacilityAmount(loc.getApprovedCreditFacilityAmount())
-                .setAvailableBalance(loc.getSummary() != null ? loc.getSummary().getAvailableBalance() : null)
+                .setAvailableBalance(LineOfCreditFacilityStatusRules.displayedAvailableBalance(loc))
                 .setStatus(loc.getStatus() != null ? loc.getStatus().name() : null)
                 .setStartDate(loc.getStartDate() != null ? loc.getStartDate().format(ISO) : null)
                 .setEndDate(loc.getEndDate() != null ? loc.getEndDate().format(ISO) : null)

@@ -30,6 +30,7 @@ import com.crediblex.fineract.portfolio.loc.data.BulkLoanDisbursementRequest.Sin
 import com.crediblex.fineract.portfolio.loc.data.LocStatus;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepositoryWrapper;
+import com.crediblex.fineract.portfolio.loc.exception.LineOfCreditBlockedException;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.fineract.commands.service.PortfolioCommandSourceWritePlatformService;
@@ -112,6 +113,23 @@ class LineOfCreditBulkDisbursementServiceImplTest {
 
         assertThrows(PlatformApiDataValidationException.class,
                 () -> service.validateBulkDisbursementRequest(lineOfCreditId, clientId, request));
+    }
+
+    @Test
+    @DisplayName("Should reject a blocked facility as a domain rule")
+    void shouldRejectBlockedFacilityAsDomainRule() {
+        Long lineOfCreditId = 1L;
+        Long clientId = 1L;
+
+        LineOfCredit lineOfCredit = mock(LineOfCredit.class);
+        when(lineOfCredit.isBlocked()).thenReturn(true);
+        when(lineOfCredit.getExternalId()).thenReturn("LOC-5");
+        when(lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(lineOfCreditId)).thenReturn(lineOfCredit);
+
+        SingleLoanDisbursementRequest loanRequest = SingleLoanDisbursementRequest.builder().loanId(100L).build();
+        BulkLoanDisbursementRequest request = BulkLoanDisbursementRequest.builder().loans(List.of(loanRequest)).build();
+
+        assertThrows(LineOfCreditBlockedException.class, () -> service.validateBulkDisbursementRequest(lineOfCreditId, clientId, request));
     }
 
     @Test

@@ -27,6 +27,7 @@ import com.crediblex.fineract.portfolio.loc.data.BulkLoanDisbursementResponse.Si
 import com.crediblex.fineract.portfolio.loc.data.LocStatus;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepositoryWrapper;
+import com.crediblex.fineract.portfolio.loc.exception.LineOfCreditBlockedException;
 import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -148,6 +149,9 @@ public class LineOfCreditBulkDisbursementServiceImpl implements LineOfCreditBulk
         // Validate Line of Credit exists and is active
         LineOfCredit lineOfCredit = lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(lineOfCreditId);
 
+        if (lineOfCredit.isBlocked()) {
+            throw new LineOfCreditBlockedException(lineOfCredit.getExternalId());
+        }
         if (lineOfCredit.getStatus() != LocStatus.ACTIVE) {
             errors.add(ApiParameterError.parameterError("error.msg.loc.not.active",
                     "Line of Credit must be in active status for bulk disbursement", "lineOfCreditId", lineOfCreditId));
