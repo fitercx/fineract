@@ -382,6 +382,20 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         return availableAmountForAdjustment;
     }
 
+    /**
+     * LMS-179. An overdue penalty with both a paid amount and an outstanding amount cannot be waived by the operator.
+     * Fully unpaid LPI is left alone. Callers that auto-waive after a backdated settlement do not use this guard.
+     */
+    private void rejectPartiallyPaidOverduePenalty(final LoanCharge loanCharge, final MonetaryCurrency currency) {
+        if (loanCharge == null || currency == null || !loanCharge.isPenaltyCharge() || !loanCharge.isOverdueInstallmentCharge()) {
+            return;
+        }
+        if (loanCharge.getAmountPaid(currency).isGreaterThanZero() && loanCharge.getAmountOutstanding(currency).isGreaterThanZero()) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived",
+                    "A partially paid LPI cannot be waived.", loanCharge.getId());
+        }
+    }
+
     @Transactional
     @Override
     public CommandProcessingResult waiveLoanCharge(final Long loanId, final Long loanChargeId, final JsonCommand command) {
@@ -407,6 +421,9 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             throw new LoanChargeCannotBeWaivedException(LoanChargeCannotBeWaivedException.LoanChargeCannotBeWaivedReason.ALREADY_PAID,
                     loanCharge.getId());
         }
+        // LMS-179: a partially paid overdue penalty cannot be waived. Fully unpaid LPI and other fees still can.
+        // This stays out of customWaiveLoanCharge so backdated-settlement auto-waive keeps its current behavior.
+        rejectPartiallyPaidOverduePenalty(loanCharge, loan.getCurrency());
         businessEventNotifierService.notifyPreBusinessEvent(new LoanWaiveChargeBusinessEvent(loanCharge));
         Integer loanInstallmentNumber = null;
         if (loanCharge.isInstalmentFee()) {
@@ -993,10 +1010,9 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
      * <li>{@code dueDate} (+ optional {@code toDueDate}) - waive overdue charges within the due-date window</li>
      * </ul>
      * Each charge goes through the SAME per-charge waiver core as the single "Waive Charge" action
-     * ({@code customWaiveLoanCharge}): the outstanding portion is waived (paid portions preserved - a half-paid LPI
-     * stays half-paid and can still be reversed via REVERSEPAID), a waive transaction with journal entries is posted
-     * per charge, and installment due dates are never touched. This replaces the destructive bulk removal
-     * (deactivation) flow in the UI.
+     * ({@code customWaiveLoanCharge}): a waive transaction with journal entries is posted per charge, and installment
+     * due dates are never touched. A partially paid overdue penalty (LMS-179) rejects the whole command before any
+     * charge in the selection is waived. This replaces the destructive bulk removal (deactivation) flow in the UI.
      */
     @Override
     @Transactional
@@ -1064,6 +1080,13 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
 
         final MonetaryCurrency currency = loan.getCurrency();
         final ScheduleGeneratorDTO scheduleGeneratorDTO = this.loanUtilService.buildScheduleGeneratorDTO(loan, null);
+
+        // Reject before waiving anything so a selection that includes a partially paid LPI cannot waive the
+        // unpaid remainder, or the other charges in the same request.
+        for (LoanCharge candidate : candidates) {
+            final LoanCharge loanCharge = candidate.getId() != null ? loanChargeRepository.findById(candidate.getId()).orElse(null) : null;
+            rejectPartiallyPaidOverduePenalty(loanCharge, currency);
+        }
 
         int totalChargesFound = candidates.size();
         int chargesWaived = 0;

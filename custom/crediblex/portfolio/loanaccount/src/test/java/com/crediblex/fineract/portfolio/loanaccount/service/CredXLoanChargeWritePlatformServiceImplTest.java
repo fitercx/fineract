@@ -18,6 +18,7 @@ import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDoma
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
 import org.apache.fineract.infrastructure.core.domain.ExternalId;
+import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
@@ -420,6 +421,72 @@ class CredXLoanChargeWritePlatformServiceImplTest {
             assertThrows(LoanChargeCannotBeWaivedException.class,
                     () -> credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
         }
+    }
+
+    @Test
+    void partiallyPaidOverduePenaltyCannotBeWaived() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loanCharge.isWaived()).thenReturn(false);
+        when(loanCharge.isPaid()).thenReturn(false);
+        when(loanCharge.isPenaltyCharge()).thenReturn(true);
+        when(loanCharge.isOverdueInstallmentCharge()).thenReturn(true);
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money amountOutstanding = Money.of(monetaryCurrency.toData(), new BigDecimal("40.00"));
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(loanCharge.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(amountOutstanding);
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            GeneralPlatformDomainRuleException exception = assertThrows(GeneralPlatformDomainRuleException.class,
+                    () -> credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
+            assertEquals("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived", exception.getGlobalisationMessageCode());
+        }
+        verify(businessEventNotifierService, never()).notifyPreBusinessEvent(any());
+    }
+
+    @Test
+    void unpaidOverduePenaltyStillPassesThePartialPaidGuard() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loanCharge.isWaived()).thenReturn(false);
+        when(loanCharge.isPaid()).thenReturn(false);
+        when(loanCharge.isPenaltyCharge()).thenReturn(true);
+        when(loanCharge.isOverdueInstallmentCharge()).thenReturn(true);
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+            try {
+                credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand);
+            } catch (GeneralPlatformDomainRuleException exception) {
+                assertNotEquals("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived",
+                        exception.getGlobalisationMessageCode());
+            } catch (RuntimeException ignored) {
+                // Later waive steps are outside this guard.
+            }
+        }
+        verify(businessEventNotifierService).notifyPreBusinessEvent(any());
+    }
+
+    @Test
+    void bulkWaiveRejectsTheSelectionWhenItIncludesAPartiallyPaidLpi() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        final LoanCharge partialLpi = overdueLpiCharge(21L, LocalDate.of(2024, 1, 12));
+        final LoanCharge unpaidLpi = overdueLpiCharge(22L, LocalDate.of(2024, 1, 13));
+        final Money partialAmountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        when(partialLpi.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(partialAmountPaid);
+        when(customLoanChargeRepository.findAllActiveOverdueChargesByLoanId(eq(LOAN_ID), any()))
+                .thenReturn(List.of(partialLpi, unpaidLpi));
+        when(loanChargeRepository.findById(21L)).thenReturn(Optional.of(partialLpi));
+        when(loanChargeRepository.findById(22L)).thenReturn(Optional.of(unpaidLpi));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            GeneralPlatformDomainRuleException exception = assertThrows(GeneralPlatformDomainRuleException.class,
+                    () -> credXLoanChargeWritePlatformService.bulkWaiveOverdueLoanCharges(LOAN_ID, jsonCommand));
+            assertEquals("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived", exception.getGlobalisationMessageCode());
+        }
+        verify(loanTransactionRepository, never()).saveAndFlush(any());
     }
 
     @Test
