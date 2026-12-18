@@ -17,6 +17,7 @@ import com.crediblex.fineract.portfolio.loanaccount.util.ForeclosureTransactionB
 import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.PartialBackdatedLpiReplay;
+import com.crediblex.fineract.portfolio.loanaccount.util.SavingsToSavingsTransferContext;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsAssociatedLoanService;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsTransactionSubTypeService;
 import java.math.BigDecimal;
@@ -188,14 +189,16 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
 
             final SavingsTransactionBooleanValues transactionBooleanValues = new SavingsTransactionBooleanValues(isAccountTransfer,
                     isRegularTransaction, fromSavingsAccount.isWithdrawalFeeApplicableForTransfer(), isInterestTransfer, isWithdrawBalance);
-            final SavingsAccountTransaction withdrawal = this.savingsAccountDomainService.handleWithdrawal(fromSavingsAccount, fmt,
-                    transactionDate, transactionAmount, paymentDetail, transactionBooleanValues, backdatedTxnsAllowedTill);
+            final SavingsAccountTransaction withdrawal = SavingsToSavingsTransferContext
+                    .run(() -> this.savingsAccountDomainService.handleWithdrawal(fromSavingsAccount, fmt, transactionDate,
+                            transactionAmount, paymentDetail, transactionBooleanValues, backdatedTxnsAllowedTill));
 
             final Long toSavingsId = command.longValueOfParameterNamed(toAccountIdParamName);
             final SavingsAccount toSavingsAccount = this.savingsAccountAssembler.assembleFrom(toSavingsId, backdatedTxnsAllowedTill);
 
-            final SavingsAccountTransaction deposit = this.savingsAccountDomainService.handleDeposit(toSavingsAccount, fmt, transactionDate,
-                    transactionAmount, paymentDetail, isAccountTransfer, isRegularTransaction, backdatedTxnsAllowedTill);
+            final SavingsAccountTransaction deposit = SavingsToSavingsTransferContext
+                    .run(() -> this.savingsAccountDomainService.handleDeposit(toSavingsAccount, fmt, transactionDate, transactionAmount,
+                            paymentDetail, isAccountTransfer, isRegularTransaction, backdatedTxnsAllowedTill));
 
             if (!fromSavingsAccount.getCurrency().getCode().equals(toSavingsAccount.getCurrency().getCode())) {
                 throw new DifferentCurrenciesException(fromSavingsAccount.getCurrency().getCode(),
@@ -511,13 +514,18 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
                 transactionDate = transactionDate.plusDays(1);
             }
 
-            final SavingsAccountTransaction withdrawal = this.savingsAccountDomainService.handleWithdrawal(fromSavingsAccount,
-                    accountTransferDTO.getFmt(), transactionDate, accountTransferDTO.getTransactionAmount(),
-                    accountTransferDTO.getPaymentDetail(), transactionBooleanValues, backdatedTxnsAllowedTill);
+            final LocalDate transferDate = transactionDate;
+            final SavingsAccount transferFromAccount = fromSavingsAccount;
+            final SavingsAccount transferToAccount = toSavingsAccount;
+            final SavingsAccountTransaction withdrawal = SavingsToSavingsTransferContext
+                    .run(() -> this.savingsAccountDomainService.handleWithdrawal(transferFromAccount, accountTransferDTO.getFmt(),
+                            transferDate, accountTransferDTO.getTransactionAmount(), accountTransferDTO.getPaymentDetail(),
+                            transactionBooleanValues, backdatedTxnsAllowedTill));
 
-            final SavingsAccountTransaction deposit = this.savingsAccountDomainService.handleDeposit(toSavingsAccount,
-                    accountTransferDTO.getFmt(), transactionDate, accountTransferDTO.getTransactionAmount(),
-                    accountTransferDTO.getPaymentDetail(), isAccountTransfer, isRegularTransaction, backdatedTxnsAllowedTill);
+            final SavingsAccountTransaction deposit = SavingsToSavingsTransferContext
+                    .run(() -> this.savingsAccountDomainService.handleDeposit(transferToAccount, accountTransferDTO.getFmt(), transferDate,
+                            accountTransferDTO.getTransactionAmount(), accountTransferDTO.getPaymentDetail(), isAccountTransfer,
+                            isRegularTransaction, backdatedTxnsAllowedTill));
 
             accountTransferDetails = this.accountTransferAssembler.assembleSavingsToSavingsTransfer(accountTransferDTO, fromSavingsAccount,
                     toSavingsAccount, withdrawal, deposit);

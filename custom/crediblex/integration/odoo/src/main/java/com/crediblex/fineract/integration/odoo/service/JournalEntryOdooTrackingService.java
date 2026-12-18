@@ -47,6 +47,12 @@ public class JournalEntryOdooTrackingService {
 
     static final String EARLY_CLOSURE_EVENT = "EARLY_CLOSURE";
     static final String EARLY_CLOSURE_REFUND_EVENT = "EARLY_CLOSURE_REFUND";
+    public static final String FALLBACK_SAVINGS_DEPOSIT_EVENT = "FALLBACK_SAVINGS_DEPOSIT";
+    public static final String FALLBACK_SAVINGS_WITHDRAWAL_EVENT = "FALLBACK_SAVINGS_WITHDRAWAL";
+
+    public static boolean isFallbackSavingsEvent(String businessEventType) {
+        return FALLBACK_SAVINGS_DEPOSIT_EVENT.equals(businessEventType) || FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType);
+    }
 
     private final BusinessEventNotifierService businessEventNotifierService;
     private final JournalEntryOdooSyncRepository journalEntryOdooSyncRepository;
@@ -354,7 +360,7 @@ public class JournalEntryOdooTrackingService {
      * Get business event type based on savings transaction type Maps transaction_type_enum values to business event
      * types
      */
-    private String getBusinessEventTypeFromSavingsTransaction(Long savingsTransactionId, String glCode, boolean isDebit) {
+    String getBusinessEventTypeFromSavingsTransaction(Long savingsTransactionId, String glCode, boolean isDebit) {
         if (savingsTransactionId == null) {
             return null;
         }
@@ -366,6 +372,13 @@ public class JournalEntryOdooTrackingService {
 
             if (!transactionTypes.isEmpty()) {
                 Integer transactionTypeEnum = transactionTypes.get(0);
+
+                // Fallback savings (FBSA) has no linked loan, so its deposits and withdrawals get their own events and
+                // are posted to Odoo per transaction rather than per loan.
+                if (transactionTypeEnum != null && (transactionTypeEnum == 1 || transactionTypeEnum == 2)
+                        && locAccountingHelper.isFallbackSavingsProduct(getSavingsProductIdFromTransactionId(savingsTransactionId))) {
+                    return transactionTypeEnum == 1 ? FALLBACK_SAVINGS_DEPOSIT_EVENT : FALLBACK_SAVINGS_WITHDRAWAL_EVENT;
+                }
 
                 // Static mapping based on transaction_type_enum values
                 if (transactionTypeEnum != null) {
@@ -393,16 +406,11 @@ public class JournalEntryOdooTrackingService {
                             // Nested check: If savings product is LOC Activation, return LOC_ACTIVATION_FEE as business
                             // event
                             try {
-                                SavingsAccountTransaction savingsTransaction = savingsAccountTransactionRepository
-                                        .findById(savingsTransactionId).orElse(null);
-                                if (savingsTransaction != null && savingsTransaction.getSavingsAccount() != null
-                                        && savingsTransaction.getSavingsAccount().getProduct() != null) {
-                                    Long savingsProductId = savingsTransaction.getSavingsAccount().getProduct().getId();
-                                    if (locAccountingHelper.isLOCActivationSavingsProduct(savingsProductId)) {
-                                        log.debug(
-                                                "Savings withdrawal from LOC Activation product, returning LOC_ACTIVATION_FEE business event");
-                                        return "LOC_ACTIVATION_FEE";
-                                    }
+                                if (locAccountingHelper
+                                        .isLOCActivationSavingsProduct(getSavingsProductIdFromTransactionId(savingsTransactionId))) {
+                                    log.debug(
+                                            "Savings withdrawal from LOC Activation product, returning LOC_ACTIVATION_FEE business event");
+                                    return "LOC_ACTIVATION_FEE";
                                 }
                             } catch (Exception e) {
                                 log.warn("Error checking LOC Activation savings product for savings transaction {}", savingsTransactionId,
@@ -429,6 +437,15 @@ public class JournalEntryOdooTrackingService {
             log.warn("Failed to get business event type for savings transaction ID: {}", savingsTransactionId, e);
             return null;
         }
+    }
+
+    private Long getSavingsProductIdFromTransactionId(Long savingsTransactionId) {
+        SavingsAccountTransaction savingsTransaction = savingsAccountTransactionRepository.findById(savingsTransactionId).orElse(null);
+        if (savingsTransaction == null || savingsTransaction.getSavingsAccount() == null
+                || savingsTransaction.getSavingsAccount().getProduct() == null) {
+            return null;
+        }
+        return savingsTransaction.getSavingsAccount().getProduct().getId();
     }
 
     /**
