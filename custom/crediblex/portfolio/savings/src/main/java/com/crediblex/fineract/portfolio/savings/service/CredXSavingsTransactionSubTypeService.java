@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.fineract.infrastructure.core.domain.JdbcSupport;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class CredXSavingsTransactionSubTypeService {
 
     private static final int DEPOSIT_TRANSACTION_TYPE = 1;
@@ -61,6 +63,14 @@ public class CredXSavingsTransactionSubTypeService {
         markSubType(savingsTransactionId, CredXSavingsTransactionSubType.EMI_TRANSFER);
     }
 
+    public void markInternalTransferWithdrawal(final Long savingsTransactionId) {
+        markSubType(savingsTransactionId, CredXSavingsTransactionSubType.INTERNAL_TRANSFER);
+    }
+
+    public void markInternalTransferDeposit(final Long savingsTransactionId) {
+        markSubType(savingsTransactionId, CredXSavingsTransactionSubType.INTERNAL_TRANSFER, DEPOSIT_TRANSACTION_TYPE);
+    }
+
     /**
      * Marks the linked-savings deposit created by the foreclosure prepaid-income undo. This semantic marker is kept
      * separate from normal deposits and LPI refunds so repayment, LPI reprocessing, and foreclosure accounting retain
@@ -76,9 +86,15 @@ public class CredXSavingsTransactionSubTypeService {
 
     private void markSubType(final Long savingsTransactionId, final CredXSavingsTransactionSubType subType, final int transactionType) {
         if (savingsTransactionId == null || subType == null) {
+            log.warn("Skipping savings transaction subtype update because the transaction id or subtype is missing (id={}, subtype={})",
+                    savingsTransactionId, subType);
             return;
         }
-        this.jdbcTemplate.update(UPDATE_SUB_TYPE_SQL, subType.getValue(), savingsTransactionId, transactionType);
+        final int updated = this.jdbcTemplate.update(UPDATE_SUB_TYPE_SQL, subType.getValue(), savingsTransactionId, transactionType);
+        if (updated == 0) {
+            log.warn("Savings transaction {} was not marked {} because no row matched transaction type {}", savingsTransactionId,
+                    subType.getDisplayName(), transactionType);
+        }
     }
 
     public Map<Long, CredXSavingsTransactionSubTypeData> retrieveSubTypes(final Long savingsAccountId) {

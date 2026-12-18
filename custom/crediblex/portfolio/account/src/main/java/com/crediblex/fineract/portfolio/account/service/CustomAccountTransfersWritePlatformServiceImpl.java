@@ -202,6 +202,11 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
                         toSavingsAccount.getCurrency().getCode());
             }
 
+            if (isSameClient(fromSavingsAccount, toSavingsAccount)) {
+                this.transactionSubTypeService.markInternalTransferWithdrawal(withdrawal.getId());
+                this.transactionSubTypeService.markInternalTransferDeposit(deposit.getId());
+            }
+
             final AccountTransferDetails accountTransferDetails = this.accountTransferAssembler.assembleSavingsToSavingsTransfer(command,
                     fromSavingsAccount, toSavingsAccount, withdrawal, deposit);
             this.accountTransferDetailRepository.saveAndFlush(accountTransferDetails);
@@ -593,6 +598,17 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
         }
 
         return transferTransactionId;
+    }
+
+    /**
+     * A null client, including a group or GSIM savings account, is not an internal transfer.
+     */
+    private static boolean isSameClient(final SavingsAccount fromSavingsAccount, final SavingsAccount toSavingsAccount) {
+        if (fromSavingsAccount.getClient() == null || toSavingsAccount.getClient() == null) {
+            return false;
+        }
+        final Long fromClientId = fromSavingsAccount.getClient().getId();
+        return fromClientId != null && fromClientId.equals(toSavingsAccount.getClient().getId());
     }
 
     /**
