@@ -167,6 +167,7 @@ public class CustomAccountingProcessorHelper extends AccountingProcessorHelper {
             customLoanDTO.setFactorRateTaxAmount(
                     customBridgeData.getFactorRateTaxAmount() != null ? customBridgeData.getFactorRateTaxAmount() : BigDecimal.ZERO);
         }
+        customLoanDTO.setFactorRateEnabled(loanTransactionDTOs.stream().anyMatch(AccountingBridgeLoanTransactionDTO::isFactorRateEnabled));
 
         return customLoanDTO;
     }

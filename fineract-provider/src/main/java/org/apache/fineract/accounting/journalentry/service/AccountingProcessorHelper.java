@@ -1093,8 +1093,11 @@ public class AccountingProcessorHelper {
          *****/
 
         // Vishwas TODO: remove this condition as it should always be true
-        if (accountMappingTypeId == CashAccountsForLoan.INCOME_FROM_FEES.getValue()
-                || accountMappingTypeId == CashAccountsForLoan.INCOME_FROM_PENALTIES.getValue()) {
+        // CX: charge_id = NULL never matches, and a null parameter is bound as varchar, which Postgres rejects
+        // against charge_id (bigint). The null comes from createJournalEntriesForLoan(INCOME_FROM_FEES/PENALTIES)
+        // callers that have no charge, not from accrual adjustments that carry paid-by rows.
+        if (chargeId != null && (accountMappingTypeId == CashAccountsForLoan.INCOME_FROM_FEES.getValue()
+                || accountMappingTypeId == CashAccountsForLoan.INCOME_FROM_PENALTIES.getValue())) {
             final ProductToGLAccountMapping chargeSpecificIncomeAccountMapping = this.accountMappingRepository
                     .findProductIdAndProductTypeAndFinancialAccountTypeAndChargeId(loanProductId, PortfolioProductType.LOAN.getValue(),
                             accountMappingTypeId, chargeId);

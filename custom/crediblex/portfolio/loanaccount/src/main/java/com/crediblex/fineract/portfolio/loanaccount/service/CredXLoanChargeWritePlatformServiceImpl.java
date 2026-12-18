@@ -53,6 +53,7 @@ import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRu
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
+import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.infrastructure.event.business.domain.loan.LoanBalanceChangedBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanUpdateChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanWaiveChargeBusinessEvent;
@@ -2653,10 +2654,127 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             return;
         }
         final Loan loan = this.loanAssembler.assembleFrom(loanId);
+        final Map<LoanCharge, BigDecimal> amountBeforeReprice = snapshotChargeAmounts(loan);
         if (PartialBackdatedLpiReprice.repriceUnpaidChargesOnOrAfter(loan, settlementDate)) {
+            postAccrualAdjustmentForReducedCharges(loan, settlementDate, amountBeforeReprice);
             loan.updateLoanSummaryDerivedFields();
             this.loanAccountService.saveAndFlushLoanWithDataIntegrityViolationChecks(loan);
         }
         syncOutstandingOverduePenaltyOntoSchedule(loanId);
+    }
+
+    private Map<LoanCharge, BigDecimal> snapshotChargeAmounts(final Loan loan) {
+        final Map<LoanCharge, BigDecimal> amounts = new IdentityHashMap<>();
+        if (loan == null || loan.getCurrency() == null || loan.getLoanCharges() == null) {
+            return amounts;
+        }
+        final MonetaryCurrency currency = loan.getCurrency();
+        for (final LoanCharge charge : loan.getLoanCharges()) {
+            if (charge == null || charge.getAmount(currency) == null || charge.getAmount(currency).getAmount() == null) {
+                continue;
+            }
+            amounts.put(charge, charge.getAmount(currency).getAmount());
+        }
+        return amounts;
+    }
+
+    /**
+     * Repricing lowers {@code m_loan_charge.amount} but leaves the accrual already booked. When that accrual is above
+     * the new amount, post one accrual adjustment for the excess so the next periodic accrual can balance (LMS-193).
+     */
+    private void postAccrualAdjustmentForReducedCharges(final Loan loan, final LocalDate transactionDate,
+            final Map<LoanCharge, BigDecimal> amountBeforeReprice) {
+        if (loan == null || transactionDate == null || !Boolean.TRUE.equals(loan.isPeriodicAccrualAccountingEnabledOnLoanProduct())) {
+            return;
+        }
+        final MonetaryCurrency currency = loan.getCurrency();
+        final List<LoanCharge> reducedCharges = new ArrayList<>();
+        final List<BigDecimal> excesses = new ArrayList<>();
+        Money excessTotal = Money.zero(currency);
+        for (final LoanCharge charge : loan.getLoanCharges()) {
+            final BigDecimal previous = amountBeforeReprice.get(charge);
+            if (charge == null || previous == null || !charge.isActive() || !charge.isPenaltyCharge()) {
+                continue;
+            }
+            final Money current = charge.getAmount(currency);
+            if (current == null || current.getAmount() == null || current.getAmount().compareTo(previous) >= 0) {
+                continue;
+            }
+            final Money excess = overAccruedAmount(charge, currency);
+            if (!excess.isGreaterThanZero()) {
+                continue;
+            }
+            reducedCharges.add(charge);
+            excesses.add(excess.getAmount());
+            excessTotal = excessTotal.plus(excess);
+        }
+        if (reducedCharges.isEmpty()) {
+            return;
+        }
+
+        final List<Long> existingTransactionIds = new ArrayList<>(loan.findExistingTransactionIds());
+        final List<Long> existingReversedTransactionIds = new ArrayList<>(loan.findExistingReversedTransactionIds());
+        final BigDecimal penaltyPortion = excessTotal.getAmount();
+        final LoanTransaction adjustment = LoanTransaction.accrualAdjustment(loan, loan.getOffice(), transactionDate, penaltyPortion,
+                BigDecimal.ZERO, BigDecimal.ZERO, penaltyPortion, BigDecimal.ZERO, this.externalIdFactory.create());
+        for (int i = 0; i < reducedCharges.size(); i++) {
+            final LoanCharge charge = reducedCharges.get(i);
+            final Money excess = Money.of(currency, excesses.get(i));
+            final LoanChargePaidBy paidBy = new LoanChargePaidBy(adjustment, charge, excess.getAmount(), owningInstallmentNumber(charge));
+            charge.getLoanChargePaidBySet().add(paidBy);
+            adjustment.getLoanChargesPaid().add(paidBy);
+            reduceInstallmentPenaltyAccrued(charge, excess);
+        }
+        loan.addLoanTransaction(adjustment);
+        this.loanTransactionRepository.saveAndFlush(adjustment);
+        postJournalEntries(loan, existingTransactionIds, existingReversedTransactionIds);
+        this.loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, existingTransactionIds);
+    }
+
+    /**
+     * The adjustment lowers booked accrual, but {@code installment.penaltyAccrued} is what closure and the loan summary
+     * read until the next periodic run. Reduce it by the same excess now.
+     */
+    private void reduceInstallmentPenaltyAccrued(final LoanCharge charge, final Money excess) {
+        if (charge == null || excess == null || !excess.isGreaterThanZero() || charge.getOverdueInstallmentCharge() == null
+                || charge.getOverdueInstallmentCharge().getInstallment() == null) {
+            return;
+        }
+        final LoanRepaymentScheduleInstallment installment = charge.getOverdueInstallmentCharge().getInstallment();
+        final MonetaryCurrency currency = excess.getCurrency();
+        final Money current = MathUtil.nullToZero(installment.getPenaltyAccrued(currency), currency);
+        Money reduced = current.minus(excess);
+        if (reduced.isLessThanZero()) {
+            reduced = Money.zero(currency);
+        }
+        installment.updateAccrualPortion(MathUtil.nullToZero(installment.getInterestAccrued(currency), currency),
+                MathUtil.nullToZero(installment.getFeeAccrued(currency), currency), reduced);
+    }
+
+    private Money overAccruedAmount(final LoanCharge charge, final MonetaryCurrency currency) {
+        BigDecimal accrued = BigDecimal.ZERO;
+        if (charge.getLoanChargePaidBySet() != null) {
+            for (final LoanChargePaidBy paidBy : charge.getLoanChargePaidBySet()) {
+                final LoanTransaction transaction = paidBy.getLoanTransaction();
+                if (transaction == null || transaction.isReversed() || paidBy.getAmount() == null) {
+                    continue;
+                }
+                if (transaction.isAccrual()) {
+                    accrued = accrued.add(paidBy.getAmount());
+                } else if (transaction.isAccrualAdjustment()) {
+                    accrued = accrued.subtract(paidBy.getAmount());
+                }
+            }
+        }
+        final Money accruedAmount = Money.of(currency, accrued);
+        Money waived = charge.getAmountWaived(currency);
+        if (waived == null) {
+            waived = Money.zero(currency);
+        }
+        final Money cap = charge.getAmount(currency).minus(waived);
+        if (!accruedAmount.isGreaterThan(cap)) {
+            return Money.zero(currency);
+        }
+        return accruedAmount.minus(cap);
     }
 }
