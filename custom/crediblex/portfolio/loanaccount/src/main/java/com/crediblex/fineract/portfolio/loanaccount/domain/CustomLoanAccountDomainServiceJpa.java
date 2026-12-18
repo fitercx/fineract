@@ -517,9 +517,10 @@ public class CustomLoanAccountDomainServiceJpa extends LoanAccountDomainServiceJ
             this.noteRepository.save(note);
         }
 
+        // Balance event first: its closure-accrual listener reverses and books accruals, which must be journaled below
+        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
         postJournalEntries(loan, existingTransactionIds, existingReversedTransactionIds, false);
         loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, existingTransactionIds);
-        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
         businessEventNotifierService.notifyPostBusinessEvent(new LoanForeClosurePostBusinessEvent(payment));
         return payment;
     }
