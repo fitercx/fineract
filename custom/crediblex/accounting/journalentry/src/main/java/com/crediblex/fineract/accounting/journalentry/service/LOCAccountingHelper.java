@@ -67,8 +67,6 @@ public class LOCAccountingHelper {
                                                                              // used for early/foreclosure closure debit
     public static final String LOC_PAYABLE_NORMAL_CLOSURE_GL_CODE = "200080"; // Used for normal closure (regular EMI)
                                                                               // debit
-    public static final String FACTOR_RATE_FEE_INCOME_GL_CODE = "300012"; // Processing Fee Income - POS Revenue Based
-                                                                          // Financing
     public static final String LOC_LPI_INCOME_GL_CODE = "300017"; // Over Due Interest - LPI - Payable Financing
     public static final String LOC_RECEIVABLE_LPI_INCOME_GL_CODE = "300014"; // Over Due Interest - LPI - Invoice
                                                                              // Discounting
@@ -212,15 +210,6 @@ public class LOCAccountingHelper {
      *
      * @return The GLAccount for Receivable LOC Loan Payable, or null if not found
      */
-    public GLAccount getFactorRateFeeIncomeGLAccount() {
-        try {
-            return glAccountRepository.findOneByGlCode(FACTOR_RATE_FEE_INCOME_GL_CODE).orElse(null);
-        } catch (Exception e) {
-            log.error("LOCAccountingHelper: Error finding GL account {}: {}", FACTOR_RATE_FEE_INCOME_GL_CODE, e.getMessage());
-            return null;
-        }
-    }
-
     public GLAccount getReceivableLOCGLAccount() {
         try {
             return glAccountRepository.findOneByGlCode(LOC_RECEIVABLE_LOAN_PAYABLE_GL_CODE).orElse(null);
