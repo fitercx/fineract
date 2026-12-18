@@ -61,7 +61,8 @@ class CustomLoanAccrualProcessingServiceImplTest {
     @Test
     void periodicAccrualPostsNewLpiAndAdjustsOverAccruedChargesSeparately() {
         final AccrualPeriodsData periods = new AccrualPeriodsData(currency);
-        final AccrualPeriodData period = new AccrualPeriodData(2, false, LocalDate.of(2026, 11, 1), TILL_DATE);
+        final LocalDate dueDate = LocalDate.of(2026, 11, 26);
+        final AccrualPeriodData period = new AccrualPeriodData(2, false, LocalDate.of(2026, 11, 1), dueDate);
         final Loan loan = mock(Loan.class);
         for (int i = 0; i < 4; i++) {
             period.addCharge(penalty(100L + i, REPRICED, OLD_ACCRUED));
@@ -112,6 +113,8 @@ class CustomLoanAccrualProcessingServiceImplTest {
         final LoanTransaction accrual = posted.stream().filter(LoanTransaction::isAccrual).findFirst().orElseThrow();
         final LoanTransaction adjustment = posted.stream().filter(LoanTransaction::isAccrualAdjustment).findFirst().orElseThrow();
         assertEquals(LoanTransactionType.ACCRUAL, accrual.getTypeOf());
+        assertEquals(dueDate, accrual.getTransactionDate());
+        assertEquals(TILL_DATE, adjustment.getTransactionDate());
         assertEquals(0, new BigDecimal("40.96").compareTo(accrual.getPenaltyChargesPortion()));
         assertEquals(0, accrual.getPenaltyChargesPortion().compareTo(paidBySum(accrual)));
         assertEquals(8, accrual.getLoanChargesPaid().size());

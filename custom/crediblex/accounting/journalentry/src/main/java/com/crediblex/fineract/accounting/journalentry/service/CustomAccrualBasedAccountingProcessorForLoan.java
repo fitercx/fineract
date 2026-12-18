@@ -785,12 +785,64 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
             final Office office) {
         final CustomLoanDTO loanDTO = (loanDTOSuper instanceof CustomLoanDTO) ? (CustomLoanDTO) loanDTOSuper : null;
 
+        // CX: LMS-193. Factor-rate penalty accruals credit 300012. An accrual adjustment must debit 300012,
+        // not product penalty income, or that income account goes negative.
+        if (loanDTO != null && loanDTO.isFactorRateEnabled() && loanTransactionDTO.getTransactionType().isAccrualAdjustment()) {
+            createFactorRateAccrualAdjustment(loanDTO, loanTransactionDTO, office);
+            return;
+        }
+
         // For LOC receivable periodic loans, unwind deferred income instead of creating new receivables
         if (loanDTO != null && loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
             unwindDeferredIncomeForAccrual(loanDTO, loanTransactionDTO, office);
         } else {
             // For non-LOC loans, delegate to parent's standard accrual logic
             super.createJournalEntriesForAccruals(loanDTOSuper, loanTransactionDTO, office);
+        }
+    }
+
+    /**
+     * Mirrors a factor-rate accrual in reverse. Penalty adjustments debit 300012 and credit penalties receivable. When
+     * 300012 is missing, the accrual itself posts nothing, so the adjustment posts nothing for penalties either.
+     */
+    private void createFactorRateAccrualAdjustment(final CustomLoanDTO loanDTO, final LoanTransactionDTO loanTransactionDTO,
+            final Office office) {
+        final Long loanProductId = loanDTO.getLoanProductId();
+        final Long loanId = loanDTO.getLoanId();
+        final String currencyCode = loanDTO.getCurrencyCode();
+        final String transactionId = loanTransactionDTO.getTransactionId();
+        final LocalDate transactionDate = loanTransactionDTO.getTransactionDate();
+        final Long paymentTypeId = loanTransactionDTO.getPaymentTypeId();
+
+        final BigDecimal interestAmount = loanTransactionDTO.getInterest();
+        if (interestAmount != null && interestAmount.compareTo(BigDecimal.ZERO) > 0) {
+            this.helper.createJournalEntriesForLoan(office, currencyCode,
+                    AccountingConstants.AccrualAccountsForLoan.INTEREST_ON_LOANS.getValue(),
+                    AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, interestAmount);
+        }
+
+        final BigDecimal feesAmount = loanTransactionDTO.getFees();
+        if (feesAmount != null && feesAmount.compareTo(BigDecimal.ZERO) > 0) {
+            this.helper.createJournalEntriesForLoan(office, currencyCode,
+                    AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_FEES.getValue(),
+                    AccountingConstants.AccrualAccountsForLoan.FEES_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, feesAmount);
+        }
+
+        final BigDecimal penaltiesAmount = loanTransactionDTO.getPenalties();
+        if (penaltiesAmount != null && penaltiesAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount feeIncome = locAccountingHelper.getFactorRateFeeIncomeGLAccount();
+            if (feeIncome == null) {
+                log.warn("GL {} is missing. Skipping the factor-rate penalty accrual adjustment for loan {}",
+                        LOCAccountingHelper.FACTOR_RATE_FEE_INCOME_GL_CODE, loanId);
+                return;
+            }
+            this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, penaltiesAmount,
+                    feeIncome);
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode,
+                    AccountingConstants.AccrualAccountsForLoan.PENALTIES_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, penaltiesAmount);
         }
     }
 

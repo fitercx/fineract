@@ -53,6 +53,7 @@ import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRu
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
+import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.infrastructure.event.business.domain.loan.LoanBalanceChangedBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanUpdateChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanWaiveChargeBusinessEvent;
@@ -2718,14 +2719,36 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
                 BigDecimal.ZERO, BigDecimal.ZERO, penaltyPortion, BigDecimal.ZERO, this.externalIdFactory.create());
         for (int i = 0; i < reducedCharges.size(); i++) {
             final LoanCharge charge = reducedCharges.get(i);
-            final LoanChargePaidBy paidBy = new LoanChargePaidBy(adjustment, charge, excesses.get(i), owningInstallmentNumber(charge));
+            final Money excess = Money.of(currency, excesses.get(i));
+            final LoanChargePaidBy paidBy = new LoanChargePaidBy(adjustment, charge, excess.getAmount(), owningInstallmentNumber(charge));
             charge.getLoanChargePaidBySet().add(paidBy);
             adjustment.getLoanChargesPaid().add(paidBy);
+            reduceInstallmentPenaltyAccrued(charge, excess);
         }
         loan.addLoanTransaction(adjustment);
         this.loanTransactionRepository.saveAndFlush(adjustment);
         postJournalEntries(loan, existingTransactionIds, existingReversedTransactionIds);
         this.loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, existingTransactionIds);
+    }
+
+    /**
+     * The adjustment lowers booked accrual, but {@code installment.penaltyAccrued} is what closure and the loan summary
+     * read until the next periodic run. Reduce it by the same excess now.
+     */
+    private void reduceInstallmentPenaltyAccrued(final LoanCharge charge, final Money excess) {
+        if (charge == null || excess == null || !excess.isGreaterThanZero() || charge.getOverdueInstallmentCharge() == null
+                || charge.getOverdueInstallmentCharge().getInstallment() == null) {
+            return;
+        }
+        final LoanRepaymentScheduleInstallment installment = charge.getOverdueInstallmentCharge().getInstallment();
+        final MonetaryCurrency currency = excess.getCurrency();
+        final Money current = MathUtil.nullToZero(installment.getPenaltyAccrued(currency), currency);
+        Money reduced = current.minus(excess);
+        if (reduced.isLessThanZero()) {
+            reduced = Money.zero(currency);
+        }
+        installment.updateAccrualPortion(MathUtil.nullToZero(installment.getInterestAccrued(currency), currency),
+                MathUtil.nullToZero(installment.getFeeAccrued(currency), currency), reduced);
     }
 
     private Money overAccruedAmount(final LoanCharge charge, final MonetaryCurrency currency) {

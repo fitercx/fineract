@@ -22,6 +22,9 @@ public class CustomLoanDTO extends LoanDTO {
 
     private BigDecimal netDisbursalAmount;
 
+    /** Set from the loan on the accounting bridge. Factor-rate penalty accruals credit 300012. */
+    private boolean factorRateEnabled;
+
     // LOC receivable specific fields for upfront accrual
     private boolean isLocReceivable = false;
     private BigDecimal totalContractualInterest = BigDecimal.ZERO;

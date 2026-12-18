@@ -56,6 +56,8 @@ class LoanAccrualJobTransactionIsolationTest {
         when(configuration.getAccrualDateConfigForCharge()).thenReturn("due-date");
         final LoanRepositoryWrapper loans = mock(LoanRepositoryWrapper.class);
         when(loans.findLoansForPeriodicAccrual(any(), eq(tillDate), anyBoolean())).thenReturn(List.of(badLoan, goodLoan));
+        when(loans.findOneWithNotFoundDetection(6289L)).thenReturn(badLoan);
+        when(loans.findOneWithNotFoundDetection(100L)).thenReturn(goodLoan);
 
         final LoanAccrualsProcessingServiceImpl service = spy(service(loans, transactionManager, configuration));
         doThrow(new RuntimeException("meltdown")).when(service).addPeriodicAccruals(tillDate, badLoan);

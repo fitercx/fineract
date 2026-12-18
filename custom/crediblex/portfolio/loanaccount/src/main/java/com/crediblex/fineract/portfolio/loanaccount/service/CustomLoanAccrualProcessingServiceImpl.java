@@ -102,26 +102,33 @@ public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessi
             final Money interestAccruable = MathUtil.nullToZero(period.getInterestAccruable(), currency);
             final Money interestPortion = MathUtil.minus(interestAccruable, period.getInterestAccrued());
             final Money feeAccruable = MathUtil.nullToZero(period.getFeeAccruable(), currency);
+            final Money feePortion = MathUtil.minus(feeAccruable, period.getFeeAccrued());
             final Money penaltyAccruable = MathUtil.nullToZero(period.getPenaltyAccruable(), currency);
-            // Net (accruable - accrued) lets an over-accrued charge cancel a new one on the transaction portion,
+            // Net (accruable - accrued) lets an over-accrued penalty cancel a new one on the transaction portion,
             // while paid-by rows drop the negative. Accounting then rejects the transaction (LMS-193).
-            final ChargePortions feePortions = splitChargePortions(period, currency, false);
+            // Fees stay on the net. The excess adjustment is penalties only.
             final ChargePortions penaltyPortions = splitChargePortions(period, currency, true);
-            final boolean hasAccrual = !MathUtil.isEmpty(interestPortion) || !MathUtil.isEmpty(feePortions.positive)
+            final boolean hasAccrual = !MathUtil.isEmpty(interestPortion) || !MathUtil.isEmpty(feePortion)
                     || !MathUtil.isEmpty(penaltyPortions.positive);
-            final boolean hasAdjustment = !MathUtil.isEmpty(feePortions.excess) || !MathUtil.isEmpty(penaltyPortions.excess);
-            if (!hasAccrual && !hasAdjustment) {
+            final boolean hasPenaltyAdjustment = !MathUtil.isEmpty(penaltyPortions.excess);
+            if (!hasAccrual && !hasPenaltyAdjustment) {
                 continue;
             }
             if (mergeTransactions) {
                 totalInterestPortion = MathUtil.plus(totalInterestPortion, interestPortion);
-                if (hasAdjustment) {
+                if (progressiveAccrual) {
+                    final Money feeAdjustmentPortion = MathUtil.negate(feePortion);
+                    if (!MathUtil.isEmpty(feeAdjustmentPortion) || hasPenaltyAdjustment) {
+                        mergeAdjustTransaction = createOrMergeAccrualTransaction(loan, mergeAdjustTransaction, accrualDate, period,
+                                accrualTransactions, null, feeAdjustmentPortion, penaltyPortions.excess, null, true);
+                    }
+                } else if (hasPenaltyAdjustment) {
                     mergeAdjustTransaction = createOrMergeAccrualTransaction(loan, mergeAdjustTransaction, accrualDate, period,
-                            accrualTransactions, null, feePortions.excess, penaltyPortions.excess, null, true);
+                            accrualTransactions, null, null, penaltyPortions.excess, null, true);
                 }
                 if (hasAccrual) {
                     mergeAccrualTransaction = createOrMergeAccrualTransaction(loan, mergeAccrualTransaction, accrualDate, period,
-                            accrualTransactions, null, feePortions.positive, penaltyPortions.positive, null, false);
+                            accrualTransactions, null, feePortion, penaltyPortions.positive, null, false);
                 }
             } else {
                 final LocalDate dueDate = period.getDueDate();
@@ -131,14 +138,15 @@ public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessi
                 final LocalDate periodAccrualDate = DateUtils.isBefore(dueDate, accrualDate) ? dueDate : accrualDate;
                 if (hasAccrual) {
                     final LoanTransaction accrualTransaction = addAccrualTransaction(loan, periodAccrualDate, period, interestPortion,
-                            feePortions.positive, penaltyPortions.positive, null, false);
+                            feePortion, penaltyPortions.positive, null, false);
                     if (accrualTransaction != null) {
                         accrualTransactions.add(accrualTransaction);
                     }
                 }
-                if (hasAdjustment) {
-                    final LoanTransaction adjustmentTransaction = addAccrualTransaction(loan, periodAccrualDate, period, null,
-                            feePortions.excess, penaltyPortions.excess, null, true);
+                if (hasPenaltyAdjustment) {
+                    // Run date, not the installment due date, so a closed period or an already-synced month is not hit.
+                    final LoanTransaction adjustmentTransaction = addAccrualTransaction(loan, accrualDate, period, null, null,
+                            penaltyPortions.excess, null, true);
                     if (adjustmentTransaction != null) {
                         accrualTransactions.add(adjustmentTransaction);
                     }

@@ -1109,6 +1109,10 @@ class CredXLoanChargeWritePlatformServiceImplTest {
                 BigDecimal::add);
         assertEquals(0, adjustment.getPenaltyChargesPortion().compareTo(paidBySum));
         assertEquals(2, adjustment.getLoanChargesPaid().size());
+        verify(first.getOverdueInstallmentCharge().getInstallment()).updateAccrualPortion(any(), any(),
+                argThat(portion -> portion.getAmount().compareTo(new BigDecimal("5.12")) == 0));
+        verify(second.getOverdueInstallmentCharge().getInstallment()).updateAccrualPortion(any(), any(),
+                argThat(portion -> portion.getAmount().compareTo(new BigDecimal("5.12")) == 0));
         verify(journalEntryWritePlatformService).createJournalEntriesForLoan(any(AccountingBridgeDataDTO.class));
         verify(loanAccrualTransactionBusinessEventService).raiseBusinessEventForAccrualTransactions(eq(loan), eq(List.of()));
     }
@@ -1118,8 +1122,12 @@ class CredXLoanChargeWritePlatformServiceImplTest {
         final AtomicReference<BigDecimal> amount = new AtomicReference<>(new BigDecimal(accruedAmount));
         final Money principal = Money.of(monetaryCurrency, new BigDecimal("6230.00"));
         final Money zero = Money.zero(monetaryCurrency);
+        final Money accruedPortion = Money.of(monetaryCurrency, new BigDecimal(accruedAmount));
         final LoanRepaymentScheduleInstallment installment = mock(LoanRepaymentScheduleInstallment.class);
         when(installment.getInstallmentNumber()).thenReturn(installmentNumber);
+        when(installment.getPenaltyAccrued(any())).thenReturn(accruedPortion);
+        when(installment.getInterestAccrued(any())).thenReturn(zero);
+        when(installment.getFeeAccrued(any())).thenReturn(zero);
         when(installment.getPrincipalOutstanding(any())).thenReturn(principal);
         when(installment.getInterestOutstanding(any())).thenReturn(zero);
         final LoanOverdueInstallmentCharge link = mock(LoanOverdueInstallmentCharge.class);

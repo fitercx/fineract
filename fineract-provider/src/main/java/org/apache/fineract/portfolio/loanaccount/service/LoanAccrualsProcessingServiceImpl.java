@@ -122,15 +122,19 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
     public void addPeriodicAccruals(@NotNull LocalDate tillDate) throws JobExecutionException {
         List<Loan> loans = loanRepositoryWrapper.findLoansForPeriodicAccrual(AccountingRuleType.ACCRUAL_PERIODIC, tillDate,
                 !isChargeOnDueDate());
+        // Ids only. The loans above belong to this method's transaction. Passing them into REQUIRES_NEW would leave
+        // their changes in the outer persistence context (LMS-193).
+        List<Long> loanIds = loans.stream().map(Loan::getId).toList();
         List<Throwable> errors = new ArrayList<>();
-        // One loan's accounting failure marks the surrounding transaction rollback-only. Commit each loan on its own
-        // so the rest of the batch is kept (LMS-193).
         TransactionTemplate perLoanTransaction = newRequiresNewTransactionTemplate();
-        for (Loan loan : loans) {
+        for (Long loanId : loanIds) {
             try {
-                perLoanTransaction.executeWithoutResult(status -> addPeriodicAccruals(tillDate, loan));
+                perLoanTransaction.executeWithoutResult(status -> {
+                    Loan loan = loanRepositoryWrapper.findOneWithNotFoundDetection(loanId);
+                    addPeriodicAccruals(tillDate, loan);
+                });
             } catch (Exception e) {
-                log.error("Failed to add accrual for loan {}", loan.getId(), e);
+                log.error("Failed to add accrual for loan {}", loanId, e);
                 errors.add(e);
             }
         }
@@ -164,15 +168,14 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         List<Future<?>> loanTasks = new ArrayList<>();
 
         FineractContext context = ThreadLocalContextUtil.getContext();
-        // The outer method is @Transactional. A REQUIRED template would join it and one failure would roll every loan
-        // back. REQUIRES_NEW commits each loan before the job reports the failures (LMS-193).
-        final TransactionTemplate perLoanTransaction = newRequiresNewTransactionTemplate();
+        // Each loan runs on taskExecutor, which is not the caller's thread, so this template already starts its own
+        // transaction. REQUIRES_NEW would not change that.
 
         loans.forEach(outerLoan -> {
             loanTasks.add(taskExecutor.submit(() -> {
                 try {
                     ThreadLocalContextUtil.init(context);
-                    perLoanTransaction.executeWithoutResult(status -> {
+                    transactionTemplate.executeWithoutResult(status -> {
                         Loan loan = loanRepositoryWrapper.findOneWithNotFoundDetection(outerLoan.getId());
                         try {
                             log.debug("Adding accruals for loan '{}'", loan.getId());
