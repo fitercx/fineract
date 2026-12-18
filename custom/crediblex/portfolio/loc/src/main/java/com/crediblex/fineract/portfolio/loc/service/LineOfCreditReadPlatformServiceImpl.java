@@ -254,7 +254,8 @@ public class LineOfCreditReadPlatformServiceImpl implements LineOfCreditReadPlat
                     .updatedByLastname(lastModifiedByLastName).updatedOnDate(lastModifiedDate).build();
 
             return LineOfCreditData.builder().id(id).clientId(clientId).client(null).productType(productType).maximumAmount(maximumAmount)
-                    .availableBalance(availableBalance).consumedAmount(consumedAmount).blockedAmount(blockedAmount)
+                    .availableBalance(LineOfCreditFacilityStatusRules.displayedAvailableBalance(activationStatus, availableBalance))
+                    .consumedAmount(consumedAmount).blockedAmount(blockedAmount)
                     .utilizationPercentage(utilizationPercentage(consumedAmount, maximumAmount))
                     .status(getActivationStatusEnumOptionData(activationStatus)).startDate(startDate).endDate(endDate)
                     .approvedCreditFacilityAmount(approvedCreditFacilityAmount).externalId(externalId).currency(currency)
@@ -470,7 +471,9 @@ public class LineOfCreditReadPlatformServiceImpl implements LineOfCreditReadPlat
                     : Arrays.stream(buyerSupplier.split(",\\s*")).map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
 
             LineOfCreditData.LineOfCreditDataBuilder builder = LineOfCreditData.builder().id(id).productType(productType)
-                    .maximumAmount(creditLimit).availableBalance(balance).consumedAmount(utilizationAmount).blockedAmount(blockedAmount)
+                    .maximumAmount(creditLimit)
+                    .availableBalance(LineOfCreditFacilityStatusRules.displayedAvailableBalance(activationStatus, balance))
+                    .consumedAmount(utilizationAmount).blockedAmount(blockedAmount)
                     .utilizationPercentage(utilizationPercentage(utilizationAmount, creditLimit))
                     .status(getActivationStatusEnumOptionData(activationStatus)).externalId(externalId).accountNumber(accountNumber)
                     .startDate(startDate).endDate(endDate).currency(currency).cashMarginValue(cashMarginValue).tenorDays(tenorDays)

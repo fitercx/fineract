@@ -22,8 +22,13 @@ public class CustomLoanDTO extends LoanDTO {
 
     private BigDecimal netDisbursalAmount;
 
-    /** Set from the loan on the accounting bridge. Factor-rate penalty accruals credit 300012. */
     private boolean factorRateEnabled;
+
+    /** Factor fee held in deferred income at disbursement, excluding VAT. */
+    private BigDecimal factorRateFeeAmount = BigDecimal.ZERO;
+
+    /** VAT on the factor fee. Posted as a debit and credit to the same VAT account at disbursement. */
+    private BigDecimal factorRateTaxAmount = BigDecimal.ZERO;
 
     // LOC receivable specific fields for upfront accrual
     private boolean isLocReceivable = false;

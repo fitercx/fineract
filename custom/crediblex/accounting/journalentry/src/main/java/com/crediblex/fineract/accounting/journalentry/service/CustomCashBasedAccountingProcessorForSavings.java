@@ -86,6 +86,10 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
             // For RBF and LOC Receivable products: DO NOT create any journal entries on savings side
             // Journal entries will only be created on the loan side
             if (savingsTransactionDTO.getTransactionType().isDeposit() && savingsTransactionDTO.isAccountTransfer()) {
+                if (locAccountingHelper.isExclusiveFactorRateSavings(savingsId)) {
+                    processedTransactionIndices.add(i);
+                    continue;
+                }
                 // Check if the linked loan product is RBF or LOC Receivable (not the savings product)
                 Long linkedLoanProductId = getLinkedLoanProductId(savingsId);
                 if (linkedLoanProductId != null && locAccountingHelper.isRBFLoanProduct(linkedLoanProductId)) {
@@ -118,6 +122,10 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
             // Custom logic: Handle RBF and LOC Receivable withdrawals with account transfer (loan repayment from
             // savings)
             else if (savingsTransactionDTO.getTransactionType().isWithdrawal() && savingsTransactionDTO.isAccountTransfer()) {
+                if (locAccountingHelper.isExclusiveFactorRateSavings(savingsId)) {
+                    processedTransactionIndices.add(i);
+                    continue;
+                }
                 // Check if the linked loan product is RBF or LOC Receivable (not the savings product)
                 Long linkedLoanProductId = getLinkedLoanProductId(savingsId);
                 if (linkedLoanProductId != null && locAccountingHelper.isRBFLoanProduct(linkedLoanProductId)) {
@@ -147,6 +155,15 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
                         savingsProductId, paymentTypeId, savingsId, transactionId, transactionDate, amount, isReversal);
                 processedTransactionIndices.add(i);
             } else if (savingsTransactionDTO.getTransactionType().isDeposit() && !savingsTransactionDTO.isAccountTransfer()) {
+                if (locAccountingHelper.isExclusiveFactorRateSavings(savingsId)) {
+                    if (locAccountingHelper.isCashMarginPaymentType(paymentTypeId)) {
+                        postSavingsPair(office, currencyCode, savingsId, transactionId, transactionDate, amount, "100006", "210002");
+                    } else {
+                        postSavingsPair(office, currencyCode, savingsId, transactionId, transactionDate, amount, "100062", "200085");
+                    }
+                    processedTransactionIndices.add(i);
+                    continue;
+                }
                 // Normal deposits (not account transfers)
                 // Check if this is a LOC Receivable or LOC Activation linked savings account
                 Long linkedLoanProductId = getLinkedLoanProductId(savingsId);
@@ -382,6 +399,15 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
             LocalDate transactionDate, BigDecimal amount, Long paymentTypeId, boolean isReversal,
             SavingsTransactionDTO savingsTransactionDTO) {
 
+        if (locAccountingHelper.isExclusiveFactorRateSavings(savingsId)) {
+            if (locAccountingHelper.isFactorRateBankPayoutPaymentType(paymentTypeId)) {
+                postSavingsPair(office, currencyCode, savingsId, transactionId, transactionDate, amount, "200043", "100003");
+            } else {
+                postSavingsPair(office, currencyCode, savingsId, transactionId, transactionDate, amount, "200085", "100062");
+            }
+            return true;
+        }
+
         Long linkedLoanProductId = getLinkedLoanProductId(savingsId);
 
         // RBF withdrawal handling (payment type identified by code_name RBF_LOAN_DISBURSEMENT)
@@ -412,6 +438,18 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
 
         // Payment type matched but product type didn't - let parent handle it
         return false;
+    }
+
+    private void postSavingsPair(final Office office, final String currencyCode, final Long savingsId, final String transactionId,
+            final LocalDate transactionDate, final BigDecimal amount, final String debitCode, final String creditCode) {
+        final GLAccount debit = glAccountRepository.findOneByGlCode(debitCode).orElse(null);
+        final GLAccount credit = glAccountRepository.findOneByGlCode(creditCode).orElse(null);
+        if (debit == null || credit == null) {
+            log.warn("Factor rate savings journal skipped. Missing GL {} or {}", debitCode, creditCode);
+            return;
+        }
+        this.helper.createDebitJournalEntryForSavings(office, currencyCode, debit, savingsId, transactionId, transactionDate, amount);
+        this.helper.createCreditJournalEntryForSavings(office, currencyCode, credit, savingsId, transactionId, transactionDate, amount);
     }
 
     /**
