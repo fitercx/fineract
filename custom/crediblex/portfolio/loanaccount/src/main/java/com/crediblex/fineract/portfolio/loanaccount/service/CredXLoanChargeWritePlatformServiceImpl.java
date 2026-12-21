@@ -55,6 +55,7 @@ import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
 import org.apache.fineract.infrastructure.event.business.domain.loan.LoanBalanceChangedBusinessEvent;
+import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanDeleteChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanUpdateChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanWaiveChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.transaction.LoanChargeAdjustmentPostBusinessEvent;
@@ -265,21 +266,54 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
     }
 
     @Override
+    protected void validateAddedLoanCharge(final Loan loan, final Charge chargeDefinition, final JsonCommand command) {
+        if (!EarlyClosureChargeSupport.isEarlySettlementCharge(chargeDefinition)) {
+            return;
+        }
+        final LocalDate dueDate = command.localDateValueOfParameterNamed("dueDate");
+        if (dueDate != null && DateUtils.isBefore(dueDate, DateUtils.getBusinessLocalDate())) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.early.settlement.due.date.before.business.date",
+                    "Early settlement fee due date cannot be before the business date");
+        }
+    }
+
+    @Override
     @Transactional
     public CommandProcessingResult deleteLoanCharge(final Long loanId, final Long loanChargeId, final JsonCommand command) {
         final Loan loan = this.loanAssembler.assembleFrom(loanId);
         checkClientOrGroupActive(loan);
         final LoanCharge loanCharge = retrieveLoanChargeBy(loanId, loanChargeId);
         final boolean earlySettlement = EarlyClosureChargeSupport.isEarlySettlementCharge(loanCharge.getCharge());
+        // Approved-but-not-disbursed stays blocked, matching Fineract delete rules for every other charge.
         final boolean canDecline = loan.getStatus().isActive() || loan.getStatus().isOverpaid()
                 || loan.getStatus().isSubmittedAndPendingApproval();
         if (earlySettlement && canDecline) {
+            if (!loanCharge.isActive()) {
+                throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.early.settlement.already.removed",
+                        "This early settlement fee has already been removed");
+            }
+            if (loanCharge.isWaived()) {
+                throw new LoanChargeCannotBeDeletedException(
+                        LoanChargeCannotBeDeletedException.LoanChargeCannotBeDeletedReason.ALREADY_WAIVED, loanCharge.getId());
+            }
             if (loanCharge.getAmountPaid(loan.getCurrency()).isGreaterThanZero() || loanCharge.isPaid()) {
                 throw new LoanChargeCannotBeDeletedException(
                         LoanChargeCannotBeDeletedException.LoanChargeCannotBeDeletedReason.ALREADY_PAID, loanCharge.getId());
             }
+            this.businessEventNotifierService.notifyPreBusinessEvent(new LoanDeleteChargeBusinessEvent(loanCharge));
+            this.loanChargeValidator.validateLoanIsNotClosed(loan, loanCharge);
+            this.loanChargeValidator.validateLoanChargeIsNotWaived(loan, loanCharge);
+            final List<Long> existingTransactionIds = new ArrayList<>(loan.findExistingTransactionIds());
             EarlyClosureChargeSupport.inactivateUnpaid(loan, loanCharge);
+            final List<Long> reversedTransactionIds = reverseAccrualTransactionsForCharges(loan, List.of(loanCharge.getId()));
             this.loanRepositoryWrapper.save(loan);
+            if (!reversedTransactionIds.isEmpty()) {
+                existingTransactionIds.removeAll(reversedTransactionIds);
+                postJournalEntries(loan, existingTransactionIds, reversedTransactionIds);
+                this.loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, reversedTransactionIds);
+            }
+            this.businessEventNotifierService.notifyPostBusinessEvent(new LoanDeleteChargeBusinessEvent(loanCharge));
+            this.businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
             return new CommandProcessingResultBuilder().withCommandId(command.commandId()).withEntityId(loanChargeId)
                     .withOfficeId(loan.getOfficeId()).withClientId(loan.getClientId()).withGroupId(loan.getGroupId()).withLoanId(loanId)
                     .build();

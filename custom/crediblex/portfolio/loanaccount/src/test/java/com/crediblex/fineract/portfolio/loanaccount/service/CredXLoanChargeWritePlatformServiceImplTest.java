@@ -17,9 +17,11 @@ import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDoma
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
 import org.apache.fineract.infrastructure.core.domain.ExternalId;
+import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
+import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanDeleteChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.service.BusinessEventNotifierService;
 import org.apache.fineract.organisation.monetary.data.CurrencyData;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
@@ -32,6 +34,7 @@ import org.apache.fineract.portfolio.account.service.AccountAssociationsReadPlat
 import org.apache.fineract.portfolio.account.service.AccountTransfersWritePlatformService;
 import org.apache.fineract.portfolio.charge.domain.Charge;
 import org.apache.fineract.portfolio.charge.domain.ChargeRepositoryWrapper;
+import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeDeletedException;
 import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeWaivedException;
 import org.apache.fineract.portfolio.loanaccount.data.AccountingBridgeDataDTO;
 import org.apache.fineract.portfolio.loanaccount.data.AccountingBridgeLoanTransactionDTO;
@@ -41,6 +44,7 @@ import org.apache.fineract.portfolio.loanaccount.domain.*;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanAccountDomainService;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanInstallmentCharge;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleInstallment;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanStatus;
 import org.apache.fineract.portfolio.loanaccount.mapper.LoanAccountingBridgeMapper;
 import org.apache.fineract.portfolio.loanaccount.serialization.LoanChargeApiJsonValidator;
 import org.apache.fineract.portfolio.loanaccount.serialization.LoanChargeValidator;
@@ -1101,6 +1105,142 @@ class CredXLoanChargeWritePlatformServiceImplTest {
         when(transaction.getId()).thenReturn(id);
         when(transaction.isReversed()).thenReturn(reversed);
         return transaction;
+    }
+
+    @Test
+    void unpaidEarlySettlementFeeOnActiveLoanIsInactivatedAndDeleteEventIsRaised() {
+        stubEarlySettlementCharge(true, false, false);
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loan.findExistingTransactionIds()).thenReturn(new ArrayList<>());
+        when(customLoanChargeRepository.findAccrualTransactionsByChargeIds(any(), any())).thenReturn(List.of());
+
+        final CommandProcessingResult result = credXLoanChargeWritePlatformService.deleteLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand);
+
+        assertEquals(LOAN_CHARGE_ID, result.getResourceId());
+        verify(loanCharge).setActive(false);
+        verify(loanChargeValidator).validateLoanChargeIsNotWaived(loan, loanCharge);
+        verify(businessEventNotifierService).notifyPreBusinessEvent(any(LoanDeleteChargeBusinessEvent.class));
+        verify(businessEventNotifierService).notifyPostBusinessEvent(any(LoanDeleteChargeBusinessEvent.class));
+        verify(loanRepositoryWrapper).save(loan);
+    }
+
+    @Test
+    void unpaidEarlySettlementFeeOnPendingLoanIsInactivated() {
+        stubEarlySettlementCharge(true, false, false);
+        when(loan.getStatus()).thenReturn(LoanStatus.SUBMITTED_AND_PENDING_APPROVAL);
+        when(loan.findExistingTransactionIds()).thenReturn(new ArrayList<>());
+        when(customLoanChargeRepository.findAccrualTransactionsByChargeIds(any(), any())).thenReturn(List.of());
+
+        credXLoanChargeWritePlatformService.deleteLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand);
+
+        verify(loanCharge).setActive(false);
+        verify(businessEventNotifierService).notifyPostBusinessEvent(any(LoanDeleteChargeBusinessEvent.class));
+    }
+
+    @Test
+    void partiallyPaidEarlySettlementFeeCannotBeDeleted() {
+        stubEarlySettlementCharge(true, false, false);
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        final Money paid = Money.of(monetaryCurrency, new BigDecimal("1.00"));
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(paid);
+
+        assertThrows(LoanChargeCannotBeDeletedException.class,
+                () -> credXLoanChargeWritePlatformService.deleteLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
+        verify(loanCharge, never()).setActive(false);
+    }
+
+    @Test
+    void otherChargeTypesStillUseTheStandardDeletePath() {
+        final Charge processingFee = mock(Charge.class);
+        when(processingFee.isActive()).thenReturn(true);
+        when(processingFee.isDeleted()).thenReturn(false);
+        when(processingFee.isPenalty()).thenReturn(false);
+        when(processingFee.isLoanCharge()).thenReturn(true);
+        when(processingFee.getName()).thenReturn("Processing Fee");
+        when(loanCharge.getCharge()).thenReturn(processingFee);
+        when(loanCharge.hasNotLoanIdentifiedBy(LOAN_ID)).thenReturn(false);
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+
+        assertThrows(LoanChargeCannotBeDeletedException.class,
+                () -> credXLoanChargeWritePlatformService.deleteLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
+        verify(loanCharge, never()).setActive(false);
+    }
+
+    @Test
+    void approvedLoanCannotDeclineTheEarlySettlementFee() {
+        stubEarlySettlementCharge(true, false, false);
+        when(loan.getStatus()).thenReturn(LoanStatus.APPROVED);
+
+        assertThrows(LoanChargeCannotBeDeletedException.class,
+                () -> credXLoanChargeWritePlatformService.deleteLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
+        verify(loanCharge, never()).setActive(false);
+    }
+
+    @Test
+    void addingAnEarlySettlementFeeSkipsRepaymentReprocess() {
+        stubEarlySettlementCharge(true, false, false);
+
+        final Boolean skipped = ReflectionTestUtils.invokeMethod(credXLoanChargeWritePlatformService,
+                "skipRepaymentReprocessForAddedCharge", loanCharge);
+
+        assertEquals(Boolean.TRUE, skipped);
+    }
+
+    @Test
+    void backdatedEarlySettlementFeeIsRejected() {
+        final Charge earlySettlement = earlySettlementDefinition();
+        when(jsonCommand.localDateValueOfParameterNamed("dueDate")).thenReturn(BUSINESS_DATE.minusDays(1));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+            mockedDateUtils.when(() -> DateUtils.isBefore(BUSINESS_DATE.minusDays(1), BUSINESS_DATE)).thenReturn(true);
+
+            assertThrows(GeneralPlatformDomainRuleException.class, () -> ReflectionTestUtils
+                    .invokeMethod(credXLoanChargeWritePlatformService, "validateAddedLoanCharge", loan, earlySettlement, jsonCommand));
+        }
+    }
+
+    @Test
+    void dueEarlySettlementFeeDeleteReversesLinkedAccrual() {
+        stubEarlySettlementCharge(true, false, false);
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loan.findExistingTransactionIds()).thenReturn(new ArrayList<>(List.of(77L)));
+        final LoanTransaction accrual = mock(LoanTransaction.class);
+        when(accrual.getId()).thenReturn(77L);
+        when(accrual.isReversed()).thenReturn(false);
+        when(accrual.getLoanChargesPaid()).thenReturn(Set.of());
+        when(customLoanChargeRepository.findAccrualTransactionsByChargeIds(any(), any())).thenReturn(List.of(accrual));
+
+        credXLoanChargeWritePlatformService.deleteLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand);
+
+        verify(loanCharge).setActive(false);
+        verify(customLoanChargeRepository).findAccrualTransactionsByChargeIds(eq(List.of(LOAN_CHARGE_ID)), eq(LoanTransactionType.ACCRUAL));
+    }
+
+    private void stubEarlySettlementCharge(final boolean active, final boolean waived, final boolean paid) {
+        final Charge earlySettlement = earlySettlementDefinition();
+        when(loanCharge.getCharge()).thenReturn(earlySettlement);
+        when(loanCharge.isActive()).thenReturn(active);
+        when(loanCharge.isWaived()).thenReturn(waived);
+        when(loanCharge.isPaid()).thenReturn(paid);
+        when(loanCharge.hasNotLoanIdentifiedBy(LOAN_ID)).thenReturn(false);
+        when(loanCharge.getDueLocalDate()).thenReturn(BUSINESS_DATE);
+        when(loanCharge.hasTax()).thenReturn(false);
+        when(loan.getCurrency()).thenReturn(monetaryCurrency);
+        final Money zero = Money.zero(monetaryCurrency);
+        when(loanCharge.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(zero);
+    }
+
+    private Charge earlySettlementDefinition() {
+        final Charge charge = mock(Charge.class);
+        when(charge.getId()).thenReturn(42L);
+        when(charge.getName()).thenReturn("Early Settlement Fee");
+        when(charge.isActive()).thenReturn(true);
+        when(charge.isDeleted()).thenReturn(false);
+        when(charge.isPenalty()).thenReturn(false);
+        when(charge.isLoanCharge()).thenReturn(true);
+        return charge;
     }
 
     private LoanCharge overdueLpiCharge(final Long chargeId, final LocalDate dueDate) {

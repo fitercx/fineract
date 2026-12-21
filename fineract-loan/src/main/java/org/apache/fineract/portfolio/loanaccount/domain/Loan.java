@@ -733,6 +733,7 @@ public class Loan extends AbstractAuditableWithUTCDateTimeCustom<Long> {
      * Attaches a charge without schedule processing or a summary update. {@link #getCharges()} returns a detached empty
      * set when this loan was created with no charges, so callers cannot add a marker through that collection.
      */
+    // CX: attach an inactive early-settlement marker without schedule processing.
     public void attachUnprocessedCharge(final LoanCharge loanCharge) {
         if (loanCharge == null) {
             return;

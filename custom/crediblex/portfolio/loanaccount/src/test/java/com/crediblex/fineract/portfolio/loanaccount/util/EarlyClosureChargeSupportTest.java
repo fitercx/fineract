@@ -29,6 +29,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.gson.JsonParser;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.HashMap;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.fineract.infrastructure.businessdate.domain.BusinessDateType;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
+import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.domain.ActionContext;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
 import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
@@ -45,6 +47,8 @@ import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.Money;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.charge.domain.Charge;
+import org.apache.fineract.portfolio.charge.domain.ChargeCalculationType;
+import org.apache.fineract.portfolio.charge.domain.ChargeTimeType;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanCharge;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanSummary;
@@ -255,6 +259,62 @@ class EarlyClosureChargeSupportTest {
         verify(loan).addLoanCharge(any(LoanCharge.class));
     }
 
+    @Test
+    void omittedFeeInChargesArrayWritesAnInactiveMarker() {
+        final Charge productCharge = earlySettlementDefinition();
+        final Loan loan = loanWithCharge(productCharge, new BigDecimal("50000.00"), List.of());
+        when(loan.getLoanCharges()).thenReturn(null);
+        when(loan.getExpectedDisbursedOnLocalDate()).thenReturn(FORECLOSURE_DATE);
+
+        EarlyClosureChargeSupport.recordOmission(loan, commandWithCharges("[{\"chargeId\":99}]"));
+
+        verify(loan).attachUnprocessedCharge(any(LoanCharge.class));
+    }
+
+    @Test
+    void missingChargesArrayDoesNotWriteAMarker() {
+        final Loan loan = loanWithEarlySettlementCharge(new BigDecimal("50000.00"), List.of());
+        when(loan.getLoanCharges()).thenReturn(null);
+
+        EarlyClosureChargeSupport.recordOmission(loan, commandWithoutCharges());
+
+        verify(loan, never()).attachUnprocessedCharge(any());
+        assertThat(EarlyClosureChargeSupport.preview(loan, FORECLOSURE_DATE).applicable()).isTrue();
+    }
+
+    @Test
+    void chargesArrayThatStillIncludesTheFeeDoesNotWriteAMarker() {
+        final Charge productCharge = earlySettlementDefinition();
+        final LoanCharge existing = loanCharge(productCharge, FORECLOSURE_DATE, "500.00");
+        final Loan loan = loanWithCharge(productCharge, new BigDecimal("50000.00"), List.of(existing));
+        when(loan.getLoanCharges()).thenReturn(List.of(existing));
+
+        EarlyClosureChargeSupport.recordOmission(loan, commandWithCharges("[{\"chargeId\":42}]"));
+
+        verify(loan, never()).attachUnprocessedCharge(any());
+    }
+
+    @Test
+    void productWithoutTheFeeDoesNotWriteAMarker() {
+        final Loan loan = loanWithCharge("Processing Fee", new BigDecimal("50000.00"), List.of());
+
+        EarlyClosureChargeSupport.recordOmission(loan, commandWithCharges("[]"));
+
+        verify(loan, never()).attachUnprocessedCharge(any());
+    }
+
+    @Test
+    void emptyChargesArrayIsTreatedAsAnExplicitOmission() {
+        final Charge productCharge = earlySettlementDefinition();
+        final Loan loan = loanWithCharge(productCharge, new BigDecimal("50000.00"), List.of());
+        when(loan.getLoanCharges()).thenReturn(null);
+        when(loan.getExpectedDisbursedOnLocalDate()).thenReturn(FORECLOSURE_DATE);
+
+        EarlyClosureChargeSupport.recordOmission(loan, commandWithCharges("[]"));
+
+        verify(loan).attachUnprocessedCharge(any(LoanCharge.class));
+    }
+
     private Loan loanWithEarlySettlementCharge(final BigDecimal principalOutstanding, final List<LoanCharge> loanCharges) {
         return loanWithCharge(productCharge("Early Settlement Fee"), principalOutstanding, loanCharges);
     }
@@ -288,6 +348,28 @@ class EarlyClosureChargeSupportTest {
         when(charge.isPenalty()).thenReturn(false);
         when(charge.isLoanCharge()).thenReturn(true);
         return charge;
+    }
+
+    private Charge earlySettlementDefinition() {
+        final Charge charge = productCharge("Early Settlement Fee");
+        when(charge.getChargeTimeType()).thenReturn(ChargeTimeType.SPECIFIED_DUE_DATE.getValue());
+        when(charge.getChargeCalculation()).thenReturn(ChargeCalculationType.FLAT.getValue());
+        when(charge.getChargePaymentMode()).thenReturn(0);
+        when(charge.getAmount()).thenReturn(new BigDecimal("500.00"));
+        return charge;
+    }
+
+    private JsonCommand commandWithCharges(final String chargesJson) {
+        final JsonCommand command = mock(JsonCommand.class);
+        when(command.parameterExists("charges")).thenReturn(true);
+        when(command.parsedJson()).thenReturn(JsonParser.parseString("{\"charges\":" + chargesJson + "}"));
+        return command;
+    }
+
+    private JsonCommand commandWithoutCharges() {
+        final JsonCommand command = mock(JsonCommand.class);
+        when(command.parameterExists("charges")).thenReturn(false);
+        return command;
     }
 
     private LoanCharge loanCharge(final Charge productCharge, final LocalDate dueDate, final String outstanding) {

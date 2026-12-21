@@ -18,11 +18,15 @@
  */
 package com.crediblex.fineract.portfolio.loanaccount.util;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.domain.ExternalId;
 import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
@@ -206,11 +210,16 @@ public final class EarlyClosureChargeSupport {
 
     /**
      * Loan creation omitted the product early-settlement fee. Store an inactive zero-amount row so foreclosure can tell
-     * that omission from a loan that never had the fee and should still auto-apply it.
+     * that omission from a loan that never had the fee and should still auto-apply it. A missing {@code charges} array
+     * is not treated as a decline: API and LOS callers that never send product charges keep the LMS-141 auto-apply
+     * path.
      */
-    public static void recordOmission(final Loan loan) {
+    public static void recordOmission(final Loan loan, final JsonCommand command) {
         final Optional<Charge> productCharge = findProductCharge(loan);
         if (productCharge.isEmpty()) {
+            return;
+        }
+        if (!requestExplicitlyOmitsCharge(command, productCharge.get())) {
             return;
         }
         if (loan.getLoanCharges() != null && hasEarlySettlementChargeRow(loan, productCharge.get())) {
@@ -239,6 +248,35 @@ public final class EarlyClosureChargeSupport {
         charge.setActive(false);
         charge.setOutstandingAmount(BigDecimal.ZERO);
         loan.updateLoanSummaryDerivedFields();
+    }
+
+    /**
+     * True when the create request sent a {@code charges} array that does not include this product charge.
+     */
+    static boolean requestExplicitlyOmitsCharge(final JsonCommand command, final Charge charge) {
+        if (command == null || charge == null || charge.getId() == null || !command.parameterExists("charges")) {
+            return false;
+        }
+        final JsonElement parsed = command.parsedJson();
+        if (parsed == null || !parsed.isJsonObject()) {
+            return false;
+        }
+        final JsonElement chargesElement = parsed.getAsJsonObject().get("charges");
+        if (chargesElement == null || !chargesElement.isJsonArray()) {
+            return false;
+        }
+        final JsonArray charges = chargesElement.getAsJsonArray();
+        for (final JsonElement item : charges) {
+            if (item == null || !item.isJsonObject()) {
+                continue;
+            }
+            final JsonObject chargeJson = item.getAsJsonObject();
+            if (chargeJson.has("chargeId") && !chargeJson.get("chargeId").isJsonNull()
+                    && charge.getId().equals(chargeJson.get("chargeId").getAsLong())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static boolean isEarlySettlementCharge(final Charge charge) {

@@ -94,7 +94,7 @@ public class CustomLoanAssemblerImpl extends LoanAssemblerImpl {
     @Override
     public Loan assembleFrom(final JsonCommand command) {
         final Loan loan = super.assembleFrom(command);
-        EarlyClosureChargeSupport.recordOmission(loan);
+        EarlyClosureChargeSupport.recordOmission(loan, command);
         return loan;
     }
 

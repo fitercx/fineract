@@ -203,6 +203,7 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
         List<LoanDisbursementDetails> loanDisburseDetails = loan.getDisbursementDetails();
         final Long chargeDefinitionId = command.longValueOfParameterNamed("chargeId");
         final Charge chargeDefinition = this.chargeRepository.findOneWithNotFoundDetection(chargeDefinitionId);
+        validateAddedLoanCharge(loan, chargeDefinition, command);
         final boolean factorRateEnabled = loan.isFactorRateEnabled();
         final BigDecimal factorRate = loan.getFactorRate();
 
@@ -310,6 +311,10 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
             } else {
                 reprocessLoanTransactionsService.reprocessTransactions(loan);
             }
+            loan.doPostLoanTransactionChecks(transactionDate, loan.getLoanLifecycleStateMachine());
+            loan = loanAccountService.saveAndFlushLoanWithDataIntegrityViolationChecks(loan);
+        } else if (skipRepaymentReprocessForAddedCharge(loanCharge)) {
+            // Keep the new fee unpaid, but still persist the loan and run the usual post-transaction checks.
             loan.doPostLoanTransactionChecks(transactionDate, loan.getLoanLifecycleStateMachine());
             loan = loanAccountService.saveAndFlushLoanWithDataIntegrityViolationChecks(loan);
         }
@@ -965,6 +970,13 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
      */
     protected boolean skipRepaymentReprocessForAddedCharge(final LoanCharge loanCharge) {
         return false;
+    }
+
+    /**
+     * Hook for subclasses. Default is a no-op so upstream Fineract charge addition is unchanged.
+     */
+    protected void validateAddedLoanCharge(final Loan loan, final Charge chargeDefinition, final JsonCommand command) {
+        // CX: subclasses may reject an added charge, for example a backdated early-settlement fee.
     }
 
     private boolean isPenaltyChargeApplicableForLoan(final Loan loan) {
