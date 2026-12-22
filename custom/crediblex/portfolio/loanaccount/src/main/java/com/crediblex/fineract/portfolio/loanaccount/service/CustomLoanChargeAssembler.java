@@ -58,6 +58,7 @@ public class CustomLoanChargeAssembler extends LoanChargeAssembler {
 
         boolean isReceivableLineOfCredit = loanLineOfCreditParamsOptional.isPresent()
                 && loanLineOfCreditParamsOptional.get().getLineOfCredit().getProductType().isReceivable();
+        final boolean overdueInstallmentCharge = ChargeTimeType.OVERDUE_INSTALLMENT.getValue().equals(chargeDefinition.getChargeTimeType());
 
         switch (ChargeCalculationType.fromInt(chargeDefinition.getChargeCalculation())) {
             case PERCENT_OF_AMOUNT:
@@ -81,8 +82,9 @@ public class CustomLoanChargeAssembler extends LoanChargeAssembler {
                     }
                 }
 
-                if (isReceivableLineOfCredit) {
-                    // For receivable line of credit total principal is interest + principal
+                // Overdue LPI uses the principal figure from the overdue job, including after a due-date
+                // extension. Non-overdue receivable fees keep the existing interest addition.
+                if (isReceivableLineOfCredit && !overdueInstallmentCharge) {
                     amountPercentageAppliedTo = amountPercentageAppliedTo.add(command.bigDecimalValueOfParameterNamed("interest"));
                 }
             break;

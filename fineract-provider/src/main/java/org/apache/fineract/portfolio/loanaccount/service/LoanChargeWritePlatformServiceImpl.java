@@ -866,19 +866,14 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
             final OverdueLoanScheduleData lastInstallmentOverdueLoanScheduleData = overdueLoanScheduleDataOrderedList.stream()
                     .max(Comparator.comparing(OverdueLoanScheduleData::getDueDate)).orElseThrow();
             final BigDecimal totalPrincipalOutstanding = loan.getSummary().getTotalPrincipalOutstanding();
-            final BigDecimal totalFeeChargesOutstanding = loan.getSummary().getTotalFeeChargesOutstanding();
-            final BigDecimal totalTaxChargesOutstanding = loan.getSummary().getTotalTaxChargesOutstanding();
-            final BigDecimal totalOutstandingForLoan = totalPrincipalOutstanding.add(totalFeeChargesOutstanding)
-                    .add(totalTaxChargesOutstanding);
-            if (totalOutstandingForLoan.compareTo(BigDecimal.ZERO) <= 0) {
-                log.info("No total outstanding (principal + fees + taxes) for factor rate loan: {}. Hence not adding overdue charge.",
-                        loanId);
+            if (totalPrincipalOutstanding.compareTo(BigDecimal.ZERO) <= 0) {
+                log.info("No principal outstanding for factor rate loan: {}. Hence not adding overdue charge.", loanId);
                 final Long processingEndTime = System.currentTimeMillis();
                 log.info("Time taken to process overdue charges for loan {} is {} seconds", loanId,
                         (processingEndTime - processingStartTime) / 1000);
                 return;
             }
-            lastInstallmentOverdueLoanScheduleData.setPrincipalOverdue(totalOutstandingForLoan);
+            lastInstallmentOverdueLoanScheduleData.setPrincipalOverdue(totalPrincipalOutstanding);
             overdueLoanScheduleDataOrderedList = Collections.singletonList(lastInstallmentOverdueLoanScheduleData);
         }
         Optional<Charge> optPenaltyCharge = loan.getLoanProduct().getCharges().stream()
