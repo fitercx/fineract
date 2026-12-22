@@ -18,6 +18,7 @@
  */
 package com.crediblex.fineract.portfolio.loanaccount.service;
 
+import com.crediblex.fineract.portfolio.loanaccount.util.KfsScheduleAmounts;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.ResultSet;
@@ -146,6 +147,8 @@ public class LoanKeyFactStatementReadPlatformService {
                     interest_amount,
                     fee_charges_amount,
                     penalty_charges_amount,
+                    penalty_charges_waived_derived,
+                    penalty_charges_writtenoff_derived,
                     principal_completed_derived,
                     interest_completed_derived,
                     fee_charges_completed_derived,
@@ -161,7 +164,10 @@ public class LoanKeyFactStatementReadPlatformService {
             BigDecimal interest = nvl(rs.getBigDecimal("interest_amount"));
             BigDecimal fees = nvl(rs.getBigDecimal("fee_charges_amount"));
             BigDecimal penalties = nvl(rs.getBigDecimal("penalty_charges_amount"));
-            BigDecimal total = principal.add(interest).add(fees).add(penalties);
+            BigDecimal penaltiesWaived = nvl(rs.getBigDecimal("penalty_charges_waived_derived"));
+            BigDecimal penaltiesWrittenOff = nvl(rs.getBigDecimal("penalty_charges_writtenoff_derived"));
+            BigDecimal lateFee = KfsScheduleAmounts.lateFee(penalties, penaltiesWaived, penaltiesWrittenOff);
+            BigDecimal total = KfsScheduleAmounts.installmentAmount(principal, interest);
             outstandingPrincipal[0] = outstandingPrincipal[0].subtract(principal).max(BigDecimal.ZERO);
 
             Map<String, Object> row = new LinkedHashMap<>();
@@ -172,8 +178,10 @@ public class LoanKeyFactStatementReadPlatformService {
             row.put("interestDue", interest);
             row.put("feeChargesDue", fees);
             row.put("penaltyChargesDue", penalties);
-            // Late fee = penalty charges captured on the installment (0 when none applied)
-            row.put("lateFee", penalties);
+            row.put("penaltyChargesWaived", penaltiesWaived);
+            // Late fee excludes waived / written-off LPI (0.00 when the installment LPI is fully waived)
+            row.put("lateFee", lateFee);
+            // Instalment Amount matches LMS EMI: Principal + Interest
             row.put("totalDue", total);
             row.put("paid",
                     nvl(rs.getBigDecimal("principal_completed_derived")).add(nvl(rs.getBigDecimal("interest_completed_derived")))
