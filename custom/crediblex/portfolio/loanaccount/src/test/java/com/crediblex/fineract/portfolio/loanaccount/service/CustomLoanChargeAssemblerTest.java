@@ -305,6 +305,99 @@ class CustomLoanChargeAssemblerTest {
     }
 
     @Test
+    @DisplayName("LOC Receivable: overdue PERCENT_OF_AMOUNT LPI should use principal only, not principal + interest")
+    void testLocReceivableOverdueLpiUsesPrincipalOnly() {
+        BigDecimal overduePrincipal = new BigDecimal("96815.07");
+        BigDecimal overdueInterest = new BigDecimal("3184.93");
+        when(loanLineOfCreditParamsRepository.findByLoanId(LOAN_ID)).thenReturn(Optional.of(loanLineOfCreditParams));
+        when(loanLineOfCreditParams.getLineOfCredit()).thenReturn(lineOfCredit);
+        when(lineOfCredit.getProductType()).thenReturn(mock(com.crediblex.fineract.portfolio.loc.data.LocProductType.class));
+        when(lineOfCredit.getProductType().isReceivable()).thenReturn(true);
+        when(chargeDefinition.getChargeTimeType()).thenReturn(ChargeTimeType.OVERDUE_INSTALLMENT.getValue());
+        when(chargeDefinition.getChargeCalculation()).thenReturn(ChargeCalculationType.PERCENT_OF_AMOUNT.getValue());
+        when(command.hasParameter("principal")).thenReturn(true);
+        when(command.hasParameter("interest")).thenReturn(true);
+        when(command.bigDecimalValueOfParameterNamed("principal")).thenReturn(overduePrincipal);
+        when(command.bigDecimalValueOfParameterNamed("interest")).thenReturn(overdueInterest);
+
+        LoanCharge loanCharge = customLoanChargeAssembler.createNewFromJson(loan, chargeDefinition, command, DUE_DATE);
+
+        assertThat(loanCharge.getAmountPercentageAppliedTo()).as("Receivable overdue LPI should use principal outstanding only")
+                .isEqualByComparingTo(overduePrincipal);
+        assertThat(loanCharge.getAmountPercentageAppliedTo()).as("Receivable overdue LPI should not add outstanding interest")
+                .isNotEqualByComparingTo(overduePrincipal.add(overdueInterest));
+    }
+
+    @Test
+    @DisplayName("LOC Receivable: overdue LPI should ignore extension interest in the penalty base")
+    void testLocReceivableOverdueLpiIgnoresExtensionInterest() {
+        BigDecimal overduePrincipal = new BigDecimal("96815.07");
+        BigDecimal extensionInterest = new BigDecimal("3955.48");
+        when(loanLineOfCreditParamsRepository.findByLoanId(LOAN_ID)).thenReturn(Optional.of(loanLineOfCreditParams));
+        when(loanLineOfCreditParams.getLineOfCredit()).thenReturn(lineOfCredit);
+        when(lineOfCredit.getProductType()).thenReturn(mock(com.crediblex.fineract.portfolio.loc.data.LocProductType.class));
+        when(lineOfCredit.getProductType().isReceivable()).thenReturn(true);
+        when(chargeDefinition.getChargeTimeType()).thenReturn(ChargeTimeType.OVERDUE_INSTALLMENT.getValue());
+        when(chargeDefinition.getChargeCalculation()).thenReturn(ChargeCalculationType.PERCENT_OF_AMOUNT.getValue());
+        when(command.hasParameter("principal")).thenReturn(true);
+        when(command.hasParameter("interest")).thenReturn(true);
+        when(command.bigDecimalValueOfParameterNamed("principal")).thenReturn(overduePrincipal);
+        when(command.bigDecimalValueOfParameterNamed("interest")).thenReturn(extensionInterest);
+
+        LoanCharge loanCharge = customLoanChargeAssembler.createNewFromJson(loan, chargeDefinition, command, DUE_DATE);
+
+        assertThat(loanCharge.getAmountPercentageAppliedTo())
+                .as("Receivable overdue LPI should stay on principal after a due-date extension").isEqualByComparingTo(overduePrincipal);
+    }
+
+    @Test
+    @DisplayName("Factor-rate receivable: overdue PERCENT_OF_AMOUNT LPI should use principal only")
+    void testFactorRateReceivableOverdueLpiUsesPrincipalOnly() {
+        BigDecimal overduePrincipal = new BigDecimal("78962.30");
+        BigDecimal overdueInterest = new BigDecimal("3082.19");
+        when(loan.isFactorRateEnabled()).thenReturn(true);
+        when(loanLineOfCreditParamsRepository.findByLoanId(LOAN_ID)).thenReturn(Optional.of(loanLineOfCreditParams));
+        when(loanLineOfCreditParams.getLineOfCredit()).thenReturn(lineOfCredit);
+        when(lineOfCredit.getProductType()).thenReturn(mock(com.crediblex.fineract.portfolio.loc.data.LocProductType.class));
+        when(lineOfCredit.getProductType().isReceivable()).thenReturn(true);
+        when(chargeDefinition.getChargeTimeType()).thenReturn(ChargeTimeType.OVERDUE_INSTALLMENT.getValue());
+        when(chargeDefinition.getChargeCalculation()).thenReturn(ChargeCalculationType.PERCENT_OF_AMOUNT.getValue());
+        when(command.hasParameter("principal")).thenReturn(true);
+        when(command.hasParameter("interest")).thenReturn(true);
+        when(command.bigDecimalValueOfParameterNamed("principal")).thenReturn(overduePrincipal);
+        when(command.bigDecimalValueOfParameterNamed("interest")).thenReturn(overdueInterest);
+
+        LoanCharge loanCharge = customLoanChargeAssembler.createNewFromJson(loan, chargeDefinition, command, DUE_DATE);
+
+        assertThat(loanCharge.getAmountPercentageAppliedTo()).as("Factor-rate receivable overdue LPI should use principal outstanding only")
+                .isEqualByComparingTo(overduePrincipal);
+        assertThat(loanCharge.getAmountPercentageAppliedTo()).as("Factor-rate receivable overdue LPI should not add outstanding interest")
+                .isNotEqualByComparingTo(overduePrincipal.add(overdueInterest));
+    }
+
+    @Test
+    @DisplayName("Payable LOC: overdue PERCENT_OF_AMOUNT LPI should keep using principal only")
+    void testPayableOverdueLpiUsesPrincipalOnly() {
+        BigDecimal overduePrincipal = new BigDecimal("90000.00");
+        BigDecimal overdueInterest = new BigDecimal("3994.52");
+        when(loanLineOfCreditParamsRepository.findByLoanId(LOAN_ID)).thenReturn(Optional.of(loanLineOfCreditParams));
+        when(loanLineOfCreditParams.getLineOfCredit()).thenReturn(lineOfCredit);
+        when(lineOfCredit.getProductType()).thenReturn(mock(com.crediblex.fineract.portfolio.loc.data.LocProductType.class));
+        when(lineOfCredit.getProductType().isReceivable()).thenReturn(false);
+        when(chargeDefinition.getChargeTimeType()).thenReturn(ChargeTimeType.OVERDUE_INSTALLMENT.getValue());
+        when(chargeDefinition.getChargeCalculation()).thenReturn(ChargeCalculationType.PERCENT_OF_AMOUNT.getValue());
+        when(command.hasParameter("principal")).thenReturn(true);
+        when(command.hasParameter("interest")).thenReturn(true);
+        when(command.bigDecimalValueOfParameterNamed("principal")).thenReturn(overduePrincipal);
+        when(command.bigDecimalValueOfParameterNamed("interest")).thenReturn(overdueInterest);
+
+        LoanCharge loanCharge = customLoanChargeAssembler.createNewFromJson(loan, chargeDefinition, command, DUE_DATE);
+
+        assertThat(loanCharge.getAmountPercentageAppliedTo()).as("Payable overdue LPI should continue to use principal outstanding only")
+                .isEqualByComparingTo(overduePrincipal);
+    }
+
+    @Test
     @DisplayName("Regular loan: Installment Fee should use disbursed principal for amountPercentageAppliedTo")
     void testRegularLoanInstallmentFeeUsesDisbursedPrincipal() {
         // Given: Regular (non-LOC Receivable) loan with installment fee

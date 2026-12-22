@@ -455,13 +455,18 @@ public class OdooJournalEntryService {
      * Build consolidated move lines from multiple journal entries
      */
     private List<Object> buildConsolidatedMoveLines(List<JournalEntry> journalEntries, Long loanId, String businessEventType) {
+        return buildConsolidatedMoveLines(journalEntries, loanId, businessEventType, null);
+    }
+
+    private List<Object> buildConsolidatedMoveLines(List<JournalEntry> journalEntries, Long loanId, String businessEventType,
+            String lineLabel) {
         List<Object> lines = new ArrayList<>();
 
         Long consolidatedLoanId = loanId != null ? loanId
                 : (journalEntries.isEmpty() ? null : getLoanIdFromTransactionId(journalEntries.get(0).getLoanTransactionId()));
         LocalDate transactionDate = journalEntries.isEmpty() ? null : journalEntries.get(0).getTransactionDate();
-        String consolidatedLabel = resolveLineLabel(consolidatedLoanId, businessEventType, transactionDate,
-                buildClientLoanLabel(consolidatedLoanId));
+        String consolidatedLabel = lineLabel != null ? lineLabel
+                : resolveLineLabel(consolidatedLoanId, businessEventType, transactionDate, buildClientLoanLabel(consolidatedLoanId));
 
         // Group by account and type to consolidate amounts
         Map<String, Map<String, BigDecimal>> accountAmounts = new HashMap<>();
@@ -894,6 +899,18 @@ public class OdooJournalEntryService {
 
         // Use the first entry for common values like date
         JournalEntry firstEntry = entries.get(0);
+
+        if (JournalEntryOdooTrackingService.isFallbackSavingsEvent(businessEventType)) {
+            String label = buildFallbackSavingsLabel(firstEntry, businessEventType);
+            Map<String, Object> moveValues = new HashMap<>();
+            moveValues.put("journal_id", journalId);
+            moveValues.put("date", firstEntry.getTransactionDate().format(DateTimeFormatter.ISO_LOCAL_DATE));
+            moveValues.put("ref", label);
+            moveValues.put("narration", buildNarrationForBusinessEvent(businessEventType, entries));
+            moveValues.put("line_ids", buildConsolidatedMoveLines(entries, null, businessEventType, label).toArray());
+            return moveValues;
+        }
+
         Long loanId = getLoanIdFromTransactionId(firstEntry.getLoanTransactionId());
 
         Map<String, Object> moveValues = new HashMap<>();
@@ -907,6 +924,27 @@ public class OdooJournalEntryService {
         moveValues.put("line_ids", moveLines.toArray());
 
         return moveValues;
+    }
+
+    private String buildFallbackSavingsLabel(JournalEntry entry, String businessEventType) {
+        String clientName = null;
+        String savingsAccountNo = null;
+        if (entry.getSavingsTransactionId() != null) {
+            try {
+                String sql = "SELECT c.display_name, sa.account_no FROM m_savings_account_transaction st "
+                        + "JOIN m_savings_account sa ON sa.id = st.savings_account_id "
+                        + "LEFT JOIN m_client c ON c.id = sa.client_id WHERE st.id = ?";
+                List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql, entry.getSavingsTransactionId());
+                if (!rows.isEmpty()) {
+                    clientName = (String) rows.get(0).get("display_name");
+                    savingsAccountNo = (String) rows.get(0).get("account_no");
+                }
+            } catch (Exception e) {
+                log.warn("Failed to get client and savings account for savings transaction ID: {}", entry.getSavingsTransactionId(), e);
+            }
+        }
+        return OdooJournalLineLabelBuilder.buildFallbackSavings(clientName, businessEventType, entry.getTransactionDate(),
+                savingsAccountNo);
     }
 
     /**

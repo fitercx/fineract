@@ -8,6 +8,7 @@ import com.crediblex.fineract.portfolio.loanaccount.domain.LoanLineOfCreditParam
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanLineOfCreditParamsRepository;
 import com.crediblex.fineract.portfolio.loanaccount.domain.transactionprocessor.CredXTargetedLoanChargeRefundProcessor;
 import com.crediblex.fineract.portfolio.loanaccount.repository.CustomLoanChargeRepository;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport;
 import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LoanChargeSettlementUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
@@ -55,6 +56,7 @@ import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
 import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.infrastructure.event.business.domain.loan.LoanBalanceChangedBusinessEvent;
+import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanDeleteChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanUpdateChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.charge.LoanWaiveChargeBusinessEvent;
 import org.apache.fineract.infrastructure.event.business.domain.loan.transaction.LoanChargeAdjustmentPostBusinessEvent;
@@ -70,6 +72,7 @@ import org.apache.fineract.portfolio.account.service.AccountTransfersWritePlatfo
 import org.apache.fineract.portfolio.charge.domain.Charge;
 import org.apache.fineract.portfolio.charge.domain.ChargeRepositoryWrapper;
 import org.apache.fineract.portfolio.charge.domain.ChargeTimeType;
+import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeDeletedException;
 import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBePayedException;
 import org.apache.fineract.portfolio.charge.exception.LoanChargeCannotBeWaivedException;
 import org.apache.fineract.portfolio.loanaccount.api.LoanApiConstants;
@@ -259,6 +262,67 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
     }
 
     @Override
+    protected boolean skipRepaymentReprocessForAddedCharge(final LoanCharge loanCharge) {
+        return loanCharge != null && EarlyClosureChargeSupport.isEarlySettlementCharge(loanCharge.getCharge());
+    }
+
+    @Override
+    protected void validateAddedLoanCharge(final Loan loan, final Charge chargeDefinition, final JsonCommand command) {
+        if (!EarlyClosureChargeSupport.isEarlySettlementCharge(chargeDefinition)) {
+            return;
+        }
+        final LocalDate dueDate = command.localDateValueOfParameterNamed("dueDate");
+        if (dueDate != null && DateUtils.isBefore(dueDate, DateUtils.getBusinessLocalDate())) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.early.settlement.due.date.before.business.date",
+                    "Early settlement fee due date cannot be before the business date");
+        }
+    }
+
+    @Override
+    @Transactional
+    public CommandProcessingResult deleteLoanCharge(final Long loanId, final Long loanChargeId, final JsonCommand command) {
+        final Loan loan = this.loanAssembler.assembleFrom(loanId);
+        checkClientOrGroupActive(loan);
+        final LoanCharge loanCharge = retrieveLoanChargeBy(loanId, loanChargeId);
+        final boolean earlySettlement = EarlyClosureChargeSupport.isEarlySettlementCharge(loanCharge.getCharge());
+        // Approved-but-not-disbursed stays blocked, matching Fineract delete rules for every other charge.
+        final boolean canDecline = loan.getStatus().isActive() || loan.getStatus().isOverpaid()
+                || loan.getStatus().isSubmittedAndPendingApproval();
+        if (earlySettlement && canDecline) {
+            if (!loanCharge.isActive()) {
+                throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.early.settlement.already.removed",
+                        "This early settlement fee has already been removed");
+            }
+            if (loanCharge.isWaived()) {
+                throw new LoanChargeCannotBeDeletedException(
+                        LoanChargeCannotBeDeletedException.LoanChargeCannotBeDeletedReason.ALREADY_WAIVED, loanCharge.getId());
+            }
+            if (loanCharge.getAmountPaid(loan.getCurrency()).isGreaterThanZero() || loanCharge.isPaid()) {
+                throw new LoanChargeCannotBeDeletedException(
+                        LoanChargeCannotBeDeletedException.LoanChargeCannotBeDeletedReason.ALREADY_PAID, loanCharge.getId());
+            }
+            this.businessEventNotifierService.notifyPreBusinessEvent(new LoanDeleteChargeBusinessEvent(loanCharge));
+            this.loanChargeValidator.validateLoanIsNotClosed(loan, loanCharge);
+            this.loanChargeValidator.validateLoanChargeIsNotWaived(loan, loanCharge);
+            final List<Long> existingTransactionIds = new ArrayList<>(loan.findExistingTransactionIds());
+            EarlyClosureChargeSupport.inactivateUnpaid(loan, loanCharge);
+            final List<Long> reversedTransactionIds = reverseAccrualTransactionsForCharges(loan, List.of(loanCharge.getId()));
+            this.loanRepositoryWrapper.save(loan);
+            if (!reversedTransactionIds.isEmpty()) {
+                existingTransactionIds.removeAll(reversedTransactionIds);
+                postJournalEntries(loan, existingTransactionIds, reversedTransactionIds);
+                this.loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, reversedTransactionIds);
+            }
+            this.businessEventNotifierService.notifyPostBusinessEvent(new LoanDeleteChargeBusinessEvent(loanCharge));
+            this.businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+            return new CommandProcessingResultBuilder().withCommandId(command.commandId()).withEntityId(loanChargeId)
+                    .withOfficeId(loan.getOfficeId()).withClientId(loan.getClientId()).withGroupId(loan.getGroupId()).withLoanId(loanId)
+                    .build();
+        }
+        return super.deleteLoanCharge(loanId, loanChargeId, command);
+    }
+
+    @Override
     @Transactional
     public CommandProcessingResult adjustmentForLoanCharge(Long loanId, Long loanChargeId, JsonCommand command) {
         this.loanChargeApiJsonValidator.validateLoanChargeAdjustmentRequest(loanId, loanChargeId, command.json());
@@ -317,7 +381,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             this.noteRepository.save(note);
         }
 
-        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+        notifyBalanceChangedAndPostListenerJournals(loan);
         businessEventNotifierService.notifyPostBusinessEvent(new LoanChargeAdjustmentPostBusinessEvent(loanTransaction));
 
         return commandProcessingResultBuilder.withCommandId(command.commandId()).withLoanId(loanId).withEntityId(loanChargeId)
@@ -497,11 +561,12 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         this.loanTransactionRepository.saveAndFlush(waiveTransaction);
         this.loanRepositoryWrapper.save(loan);
 
+        // Balance event first: its closure-accrual listener reverses and books accruals, which must be journaled below
+        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
         postJournalEntries(loan, existingTransactionIds, existingReversedTransactionIds);
         this.loanAccountDomainService.setLoanDelinquencyTag(loan, DateUtils.getBusinessLocalDate());
         loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, existingTransactionIds);
         businessEventNotifierService.notifyPostBusinessEvent(new LoanWaiveChargeBusinessEvent(loanCharge));
-        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
         return new CommandProcessingResultBuilder() //
                 .withCommandId(command.commandId()) //
                 .withEntityId(loanChargeId) //
@@ -966,7 +1031,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
                 // Ensure delinquency tags and m_loan_arrears_aging are refreshed for date-based, EMI-only and
                 // remove-all modes.
                 loanArrearsAgingService.updateLoanArrearsAgeingDetails(loan);
-                businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+                notifyBalanceChangedAndPostListenerJournals(loan);
 
                 // Post journal entries to reverse accounting entries for the reversed accrual transactions
                 // Only post entries for fully reversed transactions (not partially updated ones)
@@ -976,7 +1041,10 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
                     List<Long> existingTransactionIds = new ArrayList<>(loan.findExistingTransactionIds());
                     // Exclude the transactions we just reversed from existing list
                     existingTransactionIds.removeAll(reversedTransactionIds);
-                    postJournalEntries(loan, existingTransactionIds, reversedTransactionIds);
+                    // Accruals reversed by the balance-event listener were already journaled above
+                    final List<Long> alreadyReversedTransactionIds = new ArrayList<>(loan.findExistingReversedTransactionIds());
+                    alreadyReversedTransactionIds.removeAll(reversedTransactionIds);
+                    postJournalEntries(loan, existingTransactionIds, alreadyReversedTransactionIds);
                     loanAccrualTransactionBusinessEventService.raiseBusinessEventForAccrualTransactions(loan, reversedTransactionIds);
                     log.info("Reversed {} accrual transactions and posted journal entries for loan {}", reversedTransactionIds.size(),
                             loanId);
@@ -1162,7 +1230,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             this.loanRepositoryWrapper.saveAndFlush(loan);
             this.loanAccountDomainService.setLoanDelinquencyTag(loan, DateUtils.getBusinessLocalDate());
             loanArrearsAgingService.updateLoanArrearsAgeingDetails(loan);
-            businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+            notifyBalanceChangedAndPostListenerJournals(loan);
         }
 
         log.info("Bulk waive completed for loan {}: {} of {} candidate overdue charges waived, total amount {} (transactions: {})", loanId,
@@ -1309,7 +1377,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             this.loanRepositoryWrapper.saveAndFlush(loan);
             this.loanAccountDomainService.setLoanDelinquencyTag(loan, DateUtils.getBusinessLocalDate());
             loanArrearsAgingService.updateLoanArrearsAgeingDetails(loan);
-            businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+            notifyBalanceChangedAndPostListenerJournals(loan);
         }
 
         log.info("Backdated-settlement LPI waive for loan {}: window=[{}, {}], chargesWaived={}, totalAmount={}", loanId, fromDate, toDate,
@@ -1560,7 +1628,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
 
         // Business events
         businessEventNotifierService.notifyPostBusinessEvent(new LoanUpdateChargeBusinessEvent(loanCharge));
-        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+        notifyBalanceChangedAndPostListenerJournals(loan);
 
         final Map<String, Object> changes = new HashMap<>();
         changes.put("chargeId", loanChargeId);
@@ -2390,6 +2458,20 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         final long daysFromFirst = ChronoUnit.DAYS.between(firstChargeDate, loanCharge.getDueLocalDate());
         final int frequency = (int) daysFromFirst + 1;
         return Math.max(frequency, 1);
+    }
+
+    /**
+     * For flows that have already posted their own journal entries: the balance event's closure-accrual listener may
+     * reverse or book accruals, so journal exactly what it changed against a snapshot taken just before it fires.
+     */
+    private void notifyBalanceChangedAndPostListenerJournals(final Loan loan) {
+        final List<Long> transactionIdsBeforeEvent = loan.findExistingTransactionIds();
+        final List<Long> reversedTransactionIdsBeforeEvent = loan.findExistingReversedTransactionIds();
+        businessEventNotifierService.notifyPostBusinessEvent(new LoanBalanceChangedBusinessEvent(loan));
+        if (!transactionIdsBeforeEvent.containsAll(loan.findExistingTransactionIds())
+                || !reversedTransactionIdsBeforeEvent.containsAll(loan.findExistingReversedTransactionIds())) {
+            postJournalEntries(loan, transactionIdsBeforeEvent, reversedTransactionIdsBeforeEvent);
+        }
     }
 
     private boolean hasRepaymentScheduleChargeMismatch(Loan loan) {

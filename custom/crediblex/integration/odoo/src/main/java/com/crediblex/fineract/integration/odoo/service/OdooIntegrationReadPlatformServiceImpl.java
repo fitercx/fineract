@@ -181,9 +181,14 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
     /**
      * Find journal code for a given GL code, business event type, debit flag and loan ID
      */
-    private String findJournalCodeForGlCode(String glCode, String businessEventType, boolean isDebit, Long loanId) {
+    String findJournalCodeForGlCode(String glCode, String businessEventType, boolean isDebit, Long loanId) {
         if (glCode == null) {
             return null;
+        }
+
+        // Fallback savings (FBSA) entries have no loan, so they are routed by business event alone
+        if (JournalEntryOdooTrackingService.isFallbackSavingsEvent(businessEventType)) {
+            return findFallbackSavingsJournalCodeForGlCode(glCode, businessEventType);
         }
 
         // Determine the product type based on loan ID using LOCAccountingHelper
@@ -209,6 +214,23 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
         // For other products, fall back to RBF mappings as default
         log.debug("Product external ID '{}' not explicitly mapped, using RBF journal mappings as fallback", productExternalId);
         return findRbfJournalCodeForGlCode(glCode, businessEventType, isDebit);
+    }
+
+    /**
+     * Find journal code for Fallback savings (FBSA) GL codes. FBSA posts the LOC drawdown pattern (100062 / 200080), so
+     * it uses the same journals as LOC drawdown deposits (BNK9) and refunds (BNK6).
+     */
+    String findFallbackSavingsJournalCodeForGlCode(String glCode, String businessEventType) {
+        if (!Set.of("100062", "200080").contains(glCode)) {
+            return null;
+        }
+        if (JournalEntryOdooTrackingService.FALLBACK_SAVINGS_DEPOSIT_EVENT.equals(businessEventType)) {
+            return "BNK9";
+        }
+        if (JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType)) {
+            return "BNK6";
+        }
+        return null;
     }
 
     /**

@@ -78,6 +78,39 @@ public class SlackNotificationService {
     }
 
     /**
+     * Tell finance that accruals already summed for Odoo were reversed by a backdated loan closure and must be reversed
+     * in Odoo by hand.
+     *
+     * @param lines
+     *            one preformatted line per reversed accrual
+     * @return true if Slack accepted the message
+     */
+    public boolean sendClosureAccrualReversalNotification(List<String> lines) {
+        try {
+            Map<String, Object> payload = new HashMap<>();
+            if (slackProperties.getChannel() != null && !slackProperties.getChannel().isEmpty()) {
+                payload.put("channel", slackProperties.getChannel());
+            }
+            payload.put("username", slackProperties.getUsername());
+            payload.put("icon_emoji", slackProperties.getIconEmoji());
+
+            List<Map<String, Object>> blocks = new ArrayList<>();
+            blocks.add(createHeaderBlock(":warning: Accruals reversed after Odoo posting"));
+            blocks.add(createSectionBlock("A backdated transaction closed these loans after their accruals were summed for Odoo. "
+                    + "Please reverse these amounts in Odoo manually."));
+            blocks.add(createDividerBlock());
+            lines.forEach(line -> blocks.add(createSectionBlock(line)));
+            payload.put("blocks", blocks);
+            payload.put("text", String.format("Accrual reversal alert: %d accrual(s) need manual reversal in Odoo", lines.size()));
+
+            return slackClient.sendMessage(payload);
+        } catch (Exception e) {
+            log.error("Error sending Slack notification for closure accrual reversals", e);
+            return false;
+        }
+    }
+
+    /**
      * Build the Slack message payload using Block Kit for rich formatting.
      */
     private Map<String, Object> buildSlackPayload(int failureCount, int successCount, List<FailedEntryDetail> failedEntries) {

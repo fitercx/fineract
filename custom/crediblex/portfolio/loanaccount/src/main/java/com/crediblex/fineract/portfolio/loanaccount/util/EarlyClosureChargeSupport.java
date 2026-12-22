@@ -18,11 +18,15 @@
  */
 package com.crediblex.fineract.portfolio.loanaccount.util;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.domain.ExternalId;
 import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
@@ -80,6 +84,11 @@ public final class EarlyClosureChargeSupport {
         }
         final List<LoanCharge> existingCharges = collectableCharges(loan, charge.get());
         if (existingCharges.isEmpty()) {
+            // A row that is not collectable was removed or waived. Do not put the product fee back.
+            // No row at all still auto-applies, which is the LMS-141 path for loans that never had the fee.
+            if (hasEarlySettlementChargeRow(loan, charge.get())) {
+                return Preview.none();
+            }
             return new Preview(true, charge.get().getId(), maxAmount, maxAmount, maxAmount, false);
         }
         final BigDecimal quotedAmount = scale(currency, sumOutstanding(currency, existingCharges));
@@ -199,6 +208,77 @@ public final class EarlyClosureChargeSupport {
         return requested;
     }
 
+    /**
+     * Loan creation omitted the product early-settlement fee. Store an inactive zero-amount row so foreclosure can tell
+     * that omission from a loan that never had the fee and should still auto-apply it. A missing {@code charges} array
+     * is not treated as a decline: API and LOS callers that never send product charges keep the LMS-141 auto-apply
+     * path.
+     */
+    public static void recordOmission(final Loan loan, final JsonCommand command) {
+        final Optional<Charge> productCharge = findProductCharge(loan);
+        if (productCharge.isEmpty()) {
+            return;
+        }
+        if (!requestExplicitlyOmitsCharge(command, productCharge.get())) {
+            return;
+        }
+        if (loan.getLoanCharges() != null && hasEarlySettlementChargeRow(loan, productCharge.get())) {
+            return;
+        }
+        LocalDate dueDate = loan.getExpectedDisbursedOnLocalDate();
+        if (dueDate == null) {
+            dueDate = loan.getSubmittedOnDate();
+        }
+        if (dueDate == null) {
+            dueDate = DateUtils.getBusinessLocalDate();
+        }
+        final LoanCharge marker = new LoanCharge(loan, productCharge.get(), BigDecimal.ZERO, BigDecimal.ZERO, null, null, dueDate, null,
+                null, BigDecimal.ZERO, ExternalId.empty(), loan.isFactorRateEnabled(), loan.getFactorRate());
+        marker.setActive(false);
+        marker.setOutstandingAmount(BigDecimal.ZERO);
+        loan.attachUnprocessedCharge(marker);
+    }
+
+    /**
+     * Takes an unpaid early-settlement fee off an active loan and leaves the inactive row in place. Foreclosure then
+     * treats the fee as declined instead of adding it again.
+     */
+    public static void inactivateUnpaid(final Loan loan, final LoanCharge charge) {
+        removeUnpaidChargeFromSchedule(loan, charge);
+        charge.setActive(false);
+        charge.setOutstandingAmount(BigDecimal.ZERO);
+        loan.updateLoanSummaryDerivedFields();
+    }
+
+    /**
+     * True when the create request sent a {@code charges} array that does not include this product charge.
+     */
+    static boolean requestExplicitlyOmitsCharge(final JsonCommand command, final Charge charge) {
+        if (command == null || charge == null || charge.getId() == null || !command.parameterExists("charges")) {
+            return false;
+        }
+        final JsonElement parsed = command.parsedJson();
+        if (parsed == null || !parsed.isJsonObject()) {
+            return false;
+        }
+        final JsonElement chargesElement = parsed.getAsJsonObject().get("charges");
+        if (chargesElement == null || !chargesElement.isJsonArray()) {
+            return false;
+        }
+        final JsonArray charges = chargesElement.getAsJsonArray();
+        for (final JsonElement item : charges) {
+            if (item == null || !item.isJsonObject()) {
+                continue;
+            }
+            final JsonObject chargeJson = item.getAsJsonObject();
+            if (chargeJson.has("chargeId") && !chargeJson.get("chargeId").isJsonNull()
+                    && charge.getId().equals(chargeJson.get("chargeId").getAsLong())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static boolean isEarlySettlementCharge(final Charge charge) {
         if (charge == null || !charge.isActive() || charge.isDeleted() || charge.isPenalty() || !charge.isLoanCharge()) {
             return false;
@@ -210,6 +290,18 @@ public final class EarlyClosureChargeSupport {
         final String lowerName = name.toLowerCase();
         return lowerName.contains("foreclosure") || lowerName.contains("early settlement") || lowerName.contains("prepayment")
                 || lowerName.contains("early closure");
+    }
+
+    private static boolean hasEarlySettlementChargeRow(final Loan loan, final Charge charge) {
+        if (loan.getCharges() == null || charge.getId() == null) {
+            return false;
+        }
+        for (final LoanCharge loanCharge : loan.getCharges()) {
+            if (loanCharge != null && loanCharge.getCharge() != null && charge.getId().equals(loanCharge.getCharge().getId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Optional<Charge> findProductCharge(final Loan loan) {
