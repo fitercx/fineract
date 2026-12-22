@@ -390,6 +390,8 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         if (loanCharge == null || currency == null || !loanCharge.isPenaltyCharge() || !loanCharge.isOverdueInstallmentCharge()) {
             return;
         }
+        // getAmountPaid / getAmountOutstanding return Money already scaled to the currency's decimal places, so a
+        // remainder smaller than one fils is zero and is not treated as partially paid.
         if (loanCharge.getAmountPaid(currency).isGreaterThanZero() && loanCharge.getAmountOutstanding(currency).isGreaterThanZero()) {
             throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived",
                     "A partially paid LPI cannot be waived.", loanCharge.getId());
@@ -1081,11 +1083,21 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         final MonetaryCurrency currency = loan.getCurrency();
         final ScheduleGeneratorDTO scheduleGeneratorDTO = this.loanUtilService.buildScheduleGeneratorDTO(loan, null);
 
-        // Reject before waiving anything so a selection that includes a partially paid LPI cannot waive the
-        // unpaid remainder, or the other charges in the same request.
+        // Load each candidate once. A missing charge is skipped here and again in the waive loop below, so the
+        // partial-paid guard has nothing to check when the id is gone. Reject before waiving anything so a selection
+        // that includes a partially paid LPI cannot waive the unpaid remainder, or the other charges in the same
+        // request.
+        final Map<Long, LoanCharge> managedCandidates = new LinkedHashMap<>();
         for (LoanCharge candidate : candidates) {
-            final LoanCharge loanCharge = candidate.getId() != null ? loanChargeRepository.findById(candidate.getId()).orElse(null) : null;
+            if (candidate.getId() == null) {
+                continue;
+            }
+            final LoanCharge loanCharge = loanChargeRepository.findById(candidate.getId()).orElse(null);
+            if (loanCharge == null) {
+                continue;
+            }
             rejectPartiallyPaidOverduePenalty(loanCharge, currency);
+            managedCandidates.put(candidate.getId(), loanCharge);
         }
 
         int totalChargesFound = candidates.size();
@@ -1094,9 +1106,10 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         final List<Long> waiveTransactionIds = new ArrayList<>();
 
         for (LoanCharge candidate : candidates) {
-            // Re-resolve as managed entity and re-check eligibility: active, not already fully waived/paid, and with
-            // an outstanding amount to waive. Fully paid charges are skipped (they are handled by REVERSEPAID).
-            final LoanCharge loanCharge = candidate.getId() != null ? loanChargeRepository.findById(candidate.getId()).orElse(null) : null;
+            // Reuse the managed entity loaded above and re-check eligibility: active, not already fully waived/paid,
+            // and with an outstanding amount to waive. Fully paid charges are skipped (they are handled by
+            // REVERSEPAID).
+            final LoanCharge loanCharge = candidate.getId() != null ? managedCandidates.get(candidate.getId()) : null;
             if (loanCharge == null || !loanCharge.isActive() || loanCharge.isWaived() || loanCharge.isPaid()
                     || !loanCharge.getAmountOutstanding(currency).isGreaterThanZero()) {
                 continue;

@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.crediblex.fineract.portfolio.loanaccount.mapper.CustomLoanAccountingBridgeMapper;
 import com.crediblex.fineract.portfolio.loanaccount.repository.CustomLoanChargeRepository;
+import com.google.gson.JsonArray;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
@@ -447,24 +448,108 @@ class CredXLoanChargeWritePlatformServiceImplTest {
 
     @Test
     void unpaidOverduePenaltyStillPassesThePartialPaidGuard() {
-        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
-        when(loanCharge.isWaived()).thenReturn(false);
-        when(loanCharge.isPaid()).thenReturn(false);
+        stubSuccessfulOperatorWaive();
         when(loanCharge.isPenaltyCharge()).thenReturn(true);
         when(loanCharge.isOverdueInstallmentCharge()).thenReturn(true);
 
         try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
             mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
-            try {
-                credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand);
-            } catch (GeneralPlatformDomainRuleException exception) {
-                assertNotEquals("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived",
-                        exception.getGlobalisationMessageCode());
-            } catch (RuntimeException ignored) {
-                // Later waive steps are outside this guard.
-            }
+
+            final CommandProcessingResult result = credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID,
+                    jsonCommand);
+
+            assertNotNull(result);
+            assertEquals(LOAN_CHARGE_ID, result.getResourceId());
         }
         verify(businessEventNotifierService).notifyPreBusinessEvent(any());
+        verify(loanTransactionRepository).saveAndFlush(any(LoanTransaction.class));
+    }
+
+    @Test
+    void partiallyPaidNonOverduePenaltyCanStillBeWaived() {
+        stubSuccessfulOperatorWaive();
+        when(loanCharge.isPenaltyCharge()).thenReturn(true);
+        when(loanCharge.isOverdueInstallmentCharge()).thenReturn(false);
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money amountOutstanding = Money.of(monetaryCurrency.toData(), new BigDecimal("40.00"));
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(loanCharge.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(amountOutstanding);
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final CommandProcessingResult result = credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID,
+                    jsonCommand);
+
+            assertNotNull(result);
+            assertEquals(LOAN_CHARGE_ID, result.getResourceId());
+        }
+        verify(loanTransactionRepository).saveAndFlush(any(LoanTransaction.class));
+    }
+
+    @Test
+    void partiallyPaidNonPenaltyOverdueChargeCanStillBeWaived() {
+        stubSuccessfulOperatorWaive();
+        when(loanCharge.isPenaltyCharge()).thenReturn(false);
+        when(loanCharge.isOverdueInstallmentCharge()).thenReturn(true);
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money amountOutstanding = Money.of(monetaryCurrency.toData(), new BigDecimal("40.00"));
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(loanCharge.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(amountOutstanding);
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final CommandProcessingResult result = credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID,
+                    jsonCommand);
+
+            assertNotNull(result);
+            assertEquals(LOAN_CHARGE_ID, result.getResourceId());
+        }
+        verify(loanTransactionRepository).saveAndFlush(any(LoanTransaction.class));
+    }
+
+    @Test
+    void subFilsRemainderOnOverduePenaltyIsNotTreatedAsPartiallyPaid() {
+        stubSuccessfulOperatorWaive();
+        when(loanCharge.isPenaltyCharge()).thenReturn(true);
+        when(loanCharge.isOverdueInstallmentCharge()).thenReturn(true);
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money remainder = Money.of(monetaryCurrency.toData(), new BigDecimal("0.000001"));
+        assertFalse(remainder.isGreaterThanZero(), "Money.of scales a sub-fils remainder to the currency decimal places");
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(loanCharge.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(remainder);
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final LoanChargeCannotBeWaivedException exception = assertThrows(LoanChargeCannotBeWaivedException.class,
+                    () -> credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
+            assertFalse(exception.getMessage() != null && exception.getMessage().contains("partially paid"));
+        }
+        verify(businessEventNotifierService).notifyPreBusinessEvent(any());
+    }
+
+    @Test
+    void oneFilsRemainderOnOverduePenaltyIsStillRejected() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loanCharge.isWaived()).thenReturn(false);
+        when(loanCharge.isPaid()).thenReturn(false);
+        when(loanCharge.isPenaltyCharge()).thenReturn(true);
+        when(loanCharge.isOverdueInstallmentCharge()).thenReturn(true);
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money remainder = Money.of(monetaryCurrency.toData(), new BigDecimal("0.01"));
+        when(loanCharge.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(loanCharge.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(remainder);
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final GeneralPlatformDomainRuleException exception = assertThrows(GeneralPlatformDomainRuleException.class,
+                    () -> credXLoanChargeWritePlatformService.waiveLoanCharge(LOAN_ID, LOAN_CHARGE_ID, jsonCommand));
+            assertEquals("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived", exception.getGlobalisationMessageCode());
+        }
+        verify(businessEventNotifierService, never()).notifyPreBusinessEvent(any());
     }
 
     @Test
@@ -487,6 +572,123 @@ class CredXLoanChargeWritePlatformServiceImplTest {
             assertEquals("error.msg.loan.charge.partially.paid.lpi.cannot.be.waived", exception.getGlobalisationMessageCode());
         }
         verify(loanTransactionRepository, never()).saveAndFlush(any());
+        verify(loanChargeRepository, times(1)).findById(21L);
+    }
+
+    @Test
+    void bulkWaiveByDateRangeSucceedsWhenThePartialLpiIsOutsideTheSelection() {
+        stubSuccessfulBulkWaive();
+        final LoanCharge unpaidLpi = overdueLpiCharge(22L, LocalDate.of(2024, 1, 13));
+        when(jsonCommand.dateValueOfParameterNamed("dueDate")).thenReturn(LocalDate.of(2024, 1, 13));
+        when(customLoanChargeRepository.findByLoanIdAndDueDateRange(eq(LOAN_ID), eq(LocalDate.of(2024, 1, 13)),
+                eq(LocalDate.of(2024, 1, 13)), any())).thenReturn(List.of(unpaidLpi));
+        when(loanChargeRepository.findById(22L)).thenReturn(Optional.of(unpaidLpi));
+        when(loan.getLoanCharges()).thenReturn(Set.of(unpaidLpi));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final CommandProcessingResult result = credXLoanChargeWritePlatformService.bulkWaiveOverdueLoanCharges(LOAN_ID, jsonCommand);
+
+            assertEquals(1, result.getChanges().get("chargesWaived"));
+        }
+        verify(loanChargeRepository, times(1)).findById(22L);
+        verify(loanTransactionRepository).saveAndFlush(any(LoanTransaction.class));
+    }
+
+    @Test
+    void bulkWaiveByEmiSucceedsWhenThePartialLpiIsOnAnotherInstallment() {
+        stubSuccessfulBulkWaive();
+        final LoanCharge partialLpi = overdueLpiCharge(21L, LocalDate.of(2024, 1, 12));
+        final LoanCharge unpaidLpi = overdueLpiCharge(22L, LocalDate.of(2024, 1, 13));
+        final Money partialAmountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        when(partialLpi.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(partialAmountPaid);
+        when(jsonCommand.hasParameter("removeCompleteEmiOverdue")).thenReturn(true);
+        when(jsonCommand.booleanPrimitiveValueOfParameterNamed("removeCompleteEmiOverdue")).thenReturn(true);
+        when(jsonCommand.hasParameter("selectedEmiNumbers")).thenReturn(true);
+        final JsonArray selectedEmis = new JsonArray();
+        selectedEmis.add(2);
+        when(jsonCommand.arrayOfParameterNamed("selectedEmiNumbers")).thenReturn(selectedEmis);
+        when(customLoanChargeRepository.findAllActiveOverdueChargesByLoanId(eq(LOAN_ID), any())).thenReturn(List.of(partialLpi, unpaidLpi));
+        when(loanChargeRepository.findById(21L)).thenReturn(Optional.of(partialLpi));
+        when(loanChargeRepository.findById(22L)).thenReturn(Optional.of(unpaidLpi));
+        final LoanRepaymentScheduleInstallment firstEmi = installment(1, LocalDate.of(2024, 1, 1), LocalDate.of(2024, 1, 12));
+        final LoanRepaymentScheduleInstallment secondEmi = installment(2, LocalDate.of(2024, 1, 12), LocalDate.of(2024, 1, 20));
+        when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of(firstEmi, secondEmi));
+        when(loan.getLoanCharges()).thenReturn(Set.of(partialLpi, unpaidLpi));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final CommandProcessingResult result = credXLoanChargeWritePlatformService.bulkWaiveOverdueLoanCharges(LOAN_ID, jsonCommand);
+
+            assertEquals(1, result.getChanges().get("chargesWaived"));
+        }
+        verify(loanChargeRepository, never()).findById(21L);
+        verify(loanChargeRepository, times(1)).findById(22L);
+        verify(loanTransactionRepository).saveAndFlush(any(LoanTransaction.class));
+    }
+
+    @Test
+    void bulkWaiveDoesNotRejectASubFilsRemainder() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        final LoanCharge remainderLpi = overdueLpiCharge(21L, LocalDate.of(2024, 1, 12));
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money remainder = Money.of(monetaryCurrency.toData(), new BigDecimal("0.000001"));
+        when(remainderLpi.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(remainderLpi.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(remainder);
+        when(customLoanChargeRepository.findAllActiveOverdueChargesByLoanId(eq(LOAN_ID), any())).thenReturn(List.of(remainderLpi));
+        when(loanChargeRepository.findById(21L)).thenReturn(Optional.of(remainderLpi));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final CommandProcessingResult result = credXLoanChargeWritePlatformService.bulkWaiveOverdueLoanCharges(LOAN_ID, jsonCommand);
+
+            assertEquals(0, result.getChanges().get("chargesWaived"));
+        }
+        verify(loanTransactionRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void backdatedSettlementAutoWaiveStillWaivesAPartiallyPaidLpi() {
+        final LocalDate settlementDate = LocalDate.of(2024, 1, 10);
+        when(loan.getLoanTransactions()).thenReturn(new ArrayList<>());
+        when(loan.findExistingTransactionIds()).thenReturn(List.of());
+        when(loan.findExistingReversedTransactionIds()).thenReturn(List.of());
+        when(loan.getOffice()).thenReturn(mock(Office.class));
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loan.isPeriodicAccrualAccountingEnabledOnLoanProduct()).thenReturn(false);
+        when(loan.getDisbursementDate()).thenReturn(BUSINESS_DATE);
+        when(externalIdFactory.create()).thenReturn(externalId);
+        when(loanAccountingBridgeMapper.deriveAccountingBridgeData(any(), any(), any(), anyBoolean(), eq(loan)))
+                .thenReturn(mock(AccountingBridgeDataDTO.class));
+        when(loanTransactionRepository.saveAndFlush(any(LoanTransaction.class))).thenAnswer(invocation -> {
+            final LoanTransaction saved = invocation.getArgument(0);
+            saved.setId(53535L);
+            return saved;
+        });
+
+        final LoanCharge partialLpi = overdueLpiCharge(11L, LocalDate.of(2024, 1, 12));
+        final Money amountPaid = Money.of(monetaryCurrency.toData(), new BigDecimal("10.00"));
+        final Money amountOutstanding = Money.of(monetaryCurrency.toData(), new BigDecimal("191.01"));
+        when(partialLpi.getAmountPaid(any(MonetaryCurrency.class))).thenReturn(amountPaid);
+        when(partialLpi.getAmountOutstanding(any(MonetaryCurrency.class))).thenReturn(amountOutstanding);
+        when(loan.getLoanCharges()).thenReturn(Set.of(partialLpi));
+        when(loanChargeRepository.findById(11L)).thenReturn(Optional.of(partialLpi));
+        when(customLoanChargeRepository.findByLoanIdAndDueDateRange(eq(LOAN_ID), eq(settlementDate), eq(BUSINESS_DATE), any()))
+                .thenReturn(List.of(partialLpi));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(BUSINESS_DATE);
+
+            final Map<String, Object> summary = credXLoanChargeWritePlatformService.waiveOverdueChargesAccruedAfterSettlementDate(LOAN_ID,
+                    settlementDate);
+
+            assertEquals(1, summary.get("chargesWaived"));
+        }
+        verify(reprocessLoanTransactionsService).reprocessTransactions(loan);
+        verify(loanTransactionRepository).saveAndFlush(any(LoanTransaction.class));
     }
 
     @Test
@@ -1255,6 +1457,71 @@ class CredXLoanChargeWritePlatformServiceImplTest {
         when(transaction.getId()).thenReturn(id);
         when(transaction.isReversed()).thenReturn(reversed);
         return transaction;
+    }
+
+    private void stubSuccessfulOperatorWaive() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loanCharge.isWaived()).thenReturn(false);
+        when(loanCharge.isPaid()).thenReturn(false);
+        when(loanCharge.isInstalmentFee()).thenReturn(false);
+        when(loan.isPeriodicAccrualAccountingEnabledOnLoanProduct()).thenReturn(false);
+        when(loan.isInterestBearingAndInterestRecalculationEnabled()).thenReturn(false);
+        when(loan.getDisbursementDate()).thenReturn(BUSINESS_DATE);
+        when(loan.getOfficeId()).thenReturn(1L);
+        when(loan.getClientId()).thenReturn(1L);
+        when(loan.getGroupId()).thenReturn(null);
+        when(loan.getOffice()).thenReturn(mock(Office.class));
+        when(loan.getLoanCharges()).thenReturn(Set.of());
+        when(loan.findExistingTransactionIds()).thenReturn(Collections.emptyList());
+        when(loan.findExistingReversedTransactionIds()).thenReturn(Collections.emptyList());
+        when(loanTransactionRepository.saveAndFlush(any(LoanTransaction.class))).thenReturn(loanTransaction);
+        when(loanRepositoryWrapper.save(any(Loan.class))).thenReturn(loan);
+        when(loanCharge.getAmount()).thenReturn(ADJUSTMENT_AMOUNT);
+        when(loanCharge.getAmountOutstanding()).thenReturn(ADJUSTMENT_AMOUNT);
+        when(loanCharge.getLoan()).thenReturn(loan);
+        when(loanCharge.getCharge()).thenReturn(mock(Charge.class));
+        when(loanCharge.getDueDate()).thenReturn(BUSINESS_DATE);
+        when(loanCharge.isDueDateCharge()).thenReturn(true);
+        when(loanCharge.getDueLocalDate()).thenReturn(BUSINESS_DATE);
+        when(loanAccountingBridgeMapper.deriveAccountingBridgeData(any(), any(), any(), anyBoolean(), eq(loan)))
+                .thenReturn(mock(AccountingBridgeDataDTO.class));
+    }
+
+    private void stubSuccessfulBulkWaive() {
+        when(loan.getStatus()).thenReturn(LoanStatus.ACTIVE);
+        when(loan.isPeriodicAccrualAccountingEnabledOnLoanProduct()).thenReturn(false);
+        when(loan.getDisbursementDate()).thenReturn(BUSINESS_DATE);
+        when(loan.getOffice()).thenReturn(mock(Office.class));
+        when(loan.getOfficeId()).thenReturn(1L);
+        when(loan.getClientId()).thenReturn(1L);
+        when(loan.getGroupId()).thenReturn(null);
+        when(loan.getLoanCharges()).thenReturn(Set.of());
+        when(loan.findExistingTransactionIds()).thenReturn(Collections.emptyList());
+        when(loan.findExistingReversedTransactionIds()).thenReturn(Collections.emptyList());
+        when(loanTransactionRepository.saveAndFlush(any(LoanTransaction.class))).thenAnswer(invocation -> {
+            final LoanTransaction saved = invocation.getArgument(0);
+            saved.setId(99L);
+            return saved;
+        });
+        when(loanRepositoryWrapper.saveAndFlush(any(Loan.class))).thenReturn(loan);
+        when(externalIdFactory.create()).thenReturn(externalId);
+        when(loanAccountingBridgeMapper.deriveAccountingBridgeData(any(), any(), any(), anyBoolean(), eq(loan)))
+                .thenReturn(mock(AccountingBridgeDataDTO.class));
+    }
+
+    private LoanRepaymentScheduleInstallment installment(final int number, final LocalDate fromDate, final LocalDate dueDate) {
+        final LoanRepaymentScheduleInstallment installment = mock(LoanRepaymentScheduleInstallment.class);
+        final Money zero = Money.zero(monetaryCurrency);
+        when(installment.getInstallmentNumber()).thenReturn(number);
+        when(installment.getFromDate()).thenReturn(fromDate);
+        when(installment.getDueDate()).thenReturn(dueDate);
+        when(installment.isDownPayment()).thenReturn(false);
+        when(installment.isRecalculatedInterestComponent()).thenReturn(false);
+        when(installment.getFeeChargesCharged(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getPenaltyChargesCharged(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getPenaltyChargesOutstanding(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getPenaltyChargesPaid(any(MonetaryCurrency.class))).thenReturn(zero);
+        return installment;
     }
 
     private LoanCharge overdueLpiCharge(final Long chargeId, final LocalDate dueDate) {
