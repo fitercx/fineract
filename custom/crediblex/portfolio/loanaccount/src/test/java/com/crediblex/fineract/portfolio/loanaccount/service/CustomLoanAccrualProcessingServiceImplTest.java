@@ -146,7 +146,7 @@ class CustomLoanAccrualProcessingServiceImplTest {
 
         private FixedPeriodsAccrualService(final ExternalIdFactory externalIdFactory, final LoanTransactionRepository repository,
                 final AccrualPeriodsData periods) {
-            super(externalIdFactory, null, null, null, null, null, repository, null, null, null, null);
+            super(externalIdFactory, null, null, null, null, null, repository, null, null, null, null, null);
             this.periods = periods;
         }
 
