@@ -82,6 +82,11 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
 
             this.helper.checkForBranchClosures(latestGLClosure, transactionDate);
 
+            if (locAccountingHelper.isSavingsToSavingsTransferWithoutJournals(savingsTransactionDTO)) {
+                processedTransactionIndices.add(i);
+                continue;
+            }
+
             // Custom logic: Handle RBF and LOC Receivable deposits/withdrawals with account transfer
             // For RBF and LOC Receivable products: DO NOT create any journal entries on savings side
             // Journal entries will only be created on the loan side

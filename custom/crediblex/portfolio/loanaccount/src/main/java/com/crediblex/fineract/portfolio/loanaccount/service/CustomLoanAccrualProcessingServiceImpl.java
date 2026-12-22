@@ -1,10 +1,14 @@
 package com.crediblex.fineract.portfolio.loanaccount.service;
 
+import static org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleProcessingWrapper.isInPeriod;
+
 import com.crediblex.fineract.portfolio.loanaccount.data.CustomAccountingBridgeDataDTO;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.apache.fineract.accounting.journalentry.service.JournalEntryWritePlatformService;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
@@ -38,9 +42,12 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+@Slf4j
 @Component
 @Primary
 public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessingServiceImpl {
+
+    private final BackdatedClosureAccrualAlertService backdatedClosureAccrualAlertService;
 
     public CustomLoanAccrualProcessingServiceImpl(ExternalIdFactory externalIdFactory,
             BusinessEventNotifierService businessEventNotifierService, ConfigurationDomainService configurationDomainService,
@@ -49,10 +56,91 @@ public class CustomLoanAccrualProcessingServiceImpl extends LoanAccrualsProcessi
             JournalEntryWritePlatformService journalEntryWritePlatformService, LoanTransactionRepository loanTransactionRepository,
             LoanScheduleGeneratorFactory loanScheduleFactory,
             @Qualifier(TaskExecutorConstant.CONFIGURABLE_TASK_EXECUTOR_BEAN_NAME) ThreadPoolTaskExecutor taskExecutor,
-            TransactionTemplate transactionTemplate, LoanAccountingBridgeMapper loanAccountingBridgeMapper) {
+            TransactionTemplate transactionTemplate, LoanAccountingBridgeMapper loanAccountingBridgeMapper,
+            BackdatedClosureAccrualAlertService backdatedClosureAccrualAlertService) {
         super(externalIdFactory, businessEventNotifierService, configurationDomainService, loanRepositoryWrapper,
                 loanAccrualTransactionBusinessEventService, journalEntryWritePlatformService, loanTransactionRepository,
                 loanScheduleFactory, taskExecutor, transactionTemplate, loanAccountingBridgeMapper);
+        this.backdatedClosureAccrualAlertService = backdatedClosureAccrualAlertService;
+    }
+
+    /**
+     * Before the final closure accrual is booked, reverses every accrual dated after the closure date so a backdated
+     * closure leaves nothing accrued past it. The final accrual then books the whole remainder on the closure date.
+     */
+    @Override
+    public void processAccrualsOnLoanClosure(@NonNull final Loan loan, final boolean addJournal) {
+        reverseAccrualsAfterClosureDate(loan, addJournal);
+        super.processAccrualsOnLoanClosure(loan, addJournal);
+    }
+
+    private void reverseAccrualsAfterClosureDate(final Loan loan, final boolean addJournal) {
+        if (!isClosureReversalApplicable(loan)) {
+            return;
+        }
+        final LocalDate closureDate = resolveClosureDate(loan);
+        if (closureDate == null) {
+            return;
+        }
+        final List<LoanTransaction> accruals = retrieveListOfAccrualTransactions(loan);
+        final List<Long> afterClosureIds = accruals.stream().filter(t -> DateUtils.isAfter(t.getTransactionDate(), closureDate))
+                .map(LoanTransaction::getId).toList();
+        if (afterClosureIds.isEmpty()) {
+            return;
+        }
+        reverseTransactionsAfter(accruals, closureDate, addJournal);
+        rebuildInstallmentAccrualPortions(loan);
+        if (loan.getAccruedTill() == null || DateUtils.isAfter(loan.getAccruedTill(), closureDate)) {
+            loan.setAccruedTill(closureDate);
+        }
+        backdatedClosureAccrualAlertService.recordSummedReversals(loan.getId(), closureDate, afterClosureIds);
+        log.info("Loan {} closed on {}: reversed {} accrual(s) dated after the closure date", loan.getId(), closureDate,
+                afterClosureIds.size());
+    }
+
+    private boolean isClosureReversalApplicable(final Loan loan) {
+        if (loan.isNpa() || loan.isChargedOff() || !loan.isPeriodicAccrualAccountingEnabledOnLoanProduct() || isProgressiveAccrual(loan)) {
+            return false;
+        }
+        final LoanInterestRecalculationDetails recalculationDetails = loan.getLoanInterestRecalculationDetails();
+        return recalculationDetails == null || !recalculationDetails.isCompoundingToBePostedAsTransaction();
+    }
+
+    private LocalDate resolveClosureDate(final Loan loan) {
+        final LocalDate closedOnDate = loan.getClosedOnDate();
+        final LocalDate overpaidOnDate = loan.getOverpaidOnDate();
+        if (closedOnDate == null) {
+            return overpaidOnDate;
+        }
+        if (overpaidOnDate == null) {
+            return closedOnDate;
+        }
+        return DateUtils.isBefore(overpaidOnDate, closedOnDate) ? overpaidOnDate : closedOnDate;
+    }
+
+    /**
+     * Cumulative final accrual reads the stored installment accrued amounts rather than re-summing transactions, so
+     * after reversing accruals those amounts must be rebuilt from the accruals that are still active.
+     */
+    private void rebuildInstallmentAccrualPortions(final Loan loan) {
+        final List<LoanTransaction> activeAccruals = retrieveListOfAccrualTransactions(loan).stream().filter(LoanTransaction::isAccrual)
+                .toList();
+        final List<LoanRepaymentScheduleInstallment> installments = loan.getRepaymentScheduleInstallments();
+        final boolean basedOnSubmittedOnDate = !isChargeOnDueDate();
+        final MonetaryCurrency currency = loan.getCurrency();
+        for (LoanRepaymentScheduleInstallment installment : installments) {
+            Money interest = Money.zero(currency);
+            Money fee = Money.zero(currency);
+            Money penalty = Money.zero(currency);
+            for (LoanTransaction accrual : activeAccruals) {
+                if (isInPeriod(getDateForRangeCalculation(accrual, basedOnSubmittedOnDate), installment, installments)) {
+                    interest = interest.plus(accrual.getInterestPortion(currency));
+                    fee = fee.plus(accrual.getFeeChargesPortion(currency));
+                    penalty = penalty.plus(accrual.getPenaltyChargesPortion(currency));
+                }
+            }
+            installment.updateAccrualPortion(interest, fee, penalty);
+        }
     }
 
     @Override

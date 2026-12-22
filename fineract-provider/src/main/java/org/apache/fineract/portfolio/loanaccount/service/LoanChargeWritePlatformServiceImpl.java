@@ -203,6 +203,7 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
         List<LoanDisbursementDetails> loanDisburseDetails = loan.getDisbursementDetails();
         final Long chargeDefinitionId = command.longValueOfParameterNamed("chargeId");
         final Charge chargeDefinition = this.chargeRepository.findOneWithNotFoundDetection(chargeDefinitionId);
+        validateAddedLoanCharge(loan, chargeDefinition, command);
         final boolean factorRateEnabled = loan.isFactorRateEnabled();
         final BigDecimal factorRate = loan.getFactorRate();
 
@@ -299,7 +300,7 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
             }
         }
 
-        if (reprocessRequired) {
+        if (reprocessRequired && !skipRepaymentReprocessForAddedCharge(loanCharge)) {
             if (loan.isProgressiveSchedule() && loan.hasChargeOffTransaction() && loan.hasAccelerateChargeOffStrategy()) {
                 final ScheduleGeneratorDTO scheduleGeneratorDTO = loanUtilService.buildScheduleGeneratorDTO(loan, null);
                 loanScheduleService.regenerateRepaymentSchedule(loan, scheduleGeneratorDTO);
@@ -310,6 +311,10 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
             } else {
                 reprocessLoanTransactionsService.reprocessTransactions(loan);
             }
+            loan.doPostLoanTransactionChecks(transactionDate, loan.getLoanLifecycleStateMachine());
+            loan = loanAccountService.saveAndFlushLoanWithDataIntegrityViolationChecks(loan);
+        } else if (skipRepaymentReprocessForAddedCharge(loanCharge)) {
+            // Keep the new fee unpaid, but still persist the loan and run the usual post-transaction checks.
             loan.doPostLoanTransactionChecks(transactionDate, loan.getLoanLifecycleStateMachine());
             loan = loanAccountService.saveAndFlushLoanWithDataIntegrityViolationChecks(loan);
         }
@@ -861,19 +866,14 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
             final OverdueLoanScheduleData lastInstallmentOverdueLoanScheduleData = overdueLoanScheduleDataOrderedList.stream()
                     .max(Comparator.comparing(OverdueLoanScheduleData::getDueDate)).orElseThrow();
             final BigDecimal totalPrincipalOutstanding = loan.getSummary().getTotalPrincipalOutstanding();
-            final BigDecimal totalFeeChargesOutstanding = loan.getSummary().getTotalFeeChargesOutstanding();
-            final BigDecimal totalTaxChargesOutstanding = loan.getSummary().getTotalTaxChargesOutstanding();
-            final BigDecimal totalOutstandingForLoan = totalPrincipalOutstanding.add(totalFeeChargesOutstanding)
-                    .add(totalTaxChargesOutstanding);
-            if (totalOutstandingForLoan.compareTo(BigDecimal.ZERO) <= 0) {
-                log.info("No total outstanding (principal + fees + taxes) for factor rate loan: {}. Hence not adding overdue charge.",
-                        loanId);
+            if (totalPrincipalOutstanding.compareTo(BigDecimal.ZERO) <= 0) {
+                log.info("No principal outstanding for factor rate loan: {}. Hence not adding overdue charge.", loanId);
                 final Long processingEndTime = System.currentTimeMillis();
                 log.info("Time taken to process overdue charges for loan {} is {} seconds", loanId,
                         (processingEndTime - processingStartTime) / 1000);
                 return;
             }
-            lastInstallmentOverdueLoanScheduleData.setPrincipalOverdue(totalOutstandingForLoan);
+            lastInstallmentOverdueLoanScheduleData.setPrincipalOverdue(totalPrincipalOutstanding);
             overdueLoanScheduleDataOrderedList = Collections.singletonList(lastInstallmentOverdueLoanScheduleData);
         }
         Optional<Charge> optPenaltyCharge = loan.getLoanProduct().getCharges().stream()
@@ -957,6 +957,21 @@ public class LoanChargeWritePlatformServiceImpl implements LoanChargeWritePlatfo
      */
     protected boolean shouldReprocessTransactionsAfterOverdueChargeApply(final Loan loan) {
         return true;
+    }
+
+    /**
+     * Hook for subclasses. When {@code true}, adding this charge does not replay repayments onto it, so a new fee stays
+     * unpaid. Default {@code false} preserves upstream Fineract behaviour.
+     */
+    protected boolean skipRepaymentReprocessForAddedCharge(final LoanCharge loanCharge) {
+        return false;
+    }
+
+    /**
+     * Hook for subclasses. Default is a no-op so upstream Fineract charge addition is unchanged.
+     */
+    protected void validateAddedLoanCharge(final Loan loan, final Charge chargeDefinition, final JsonCommand command) {
+        // CX: subclasses may reject an added charge, for example a backdated early-settlement fee.
     }
 
     private boolean isPenaltyChargeApplicableForLoan(final Loan loan) {

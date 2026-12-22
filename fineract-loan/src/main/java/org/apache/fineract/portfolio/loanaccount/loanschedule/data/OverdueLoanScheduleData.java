@@ -74,6 +74,10 @@ public class OverdueLoanScheduleData {
         return this.periodNumber;
     }
 
+    public BigDecimal getPrincipalOverdue() {
+        return this.principalOverdue;
+    }
+
     public void setPrincipalOverdue(final BigDecimal principalOverdue) {
         this.principalOverdue = principalOverdue;
     }

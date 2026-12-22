@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -31,8 +32,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
 import org.apache.fineract.accounting.journalentry.service.JournalEntryWritePlatformService;
@@ -52,11 +55,14 @@ import org.apache.fineract.portfolio.loanaccount.domain.LoanAccountService;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanCharge;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanChargeRepository;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanStatus;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanSummary;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransaction;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionRepository;
+import org.apache.fineract.portfolio.loanaccount.loanschedule.data.OverdueLoanScheduleData;
 import org.apache.fineract.portfolio.loanaccount.mapper.LoanAccountingBridgeMapper;
 import org.apache.fineract.portfolio.loanaccount.serialization.LoanChargeApiJsonValidator;
 import org.apache.fineract.portfolio.loanaccount.serialization.LoanChargeValidator;
+import org.apache.fineract.portfolio.loanproduct.domain.LoanProduct;
 import org.apache.fineract.portfolio.loanproduct.domain.LoanProductRelatedDetail;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -152,6 +158,12 @@ class LoanChargeWritePlatformServiceImplTest {
     @Mock
     private LoanAccountingBridgeMapper loanAccountingBridgeMapper;
 
+    @Mock
+    private LoanSummary loanSummary;
+
+    @Mock
+    private LoanProduct loanProduct;
+
     @BeforeEach
     void setUp() {
         when(loanAssembler.assembleFrom(LOAN_ID)).thenReturn(loan);
@@ -211,6 +223,52 @@ class LoanChargeWritePlatformServiceImplTest {
         LocalDate postingDate = LocalDate.of(2026, 8, 12);
 
         assertEquals(LocalDate.of(2026, 8, 11), LoanChargeWritePlatformServiceImpl.resolveOverdueChargeEffectiveDate(postingDate, 0L, 0L));
+    }
+
+    @Test
+    void factorRateOverdueLpiUsesPrincipalOutstandingOnly() {
+        final BigDecimal principalOutstanding = new BigDecimal("78962.30");
+        final OverdueLoanScheduleData overdueInstallment = new OverdueLoanScheduleData(LOAN_ID, 3L, "2026-11-26",
+                new BigDecimal("0.082190"), "yyyy-MM-dd", "en", new BigDecimal("78962.30"), new BigDecimal("3082.19"), 1);
+        when(loan.isChargedOff()).thenReturn(false);
+        when(loan.isFactorRateEnabled()).thenReturn(true);
+        when(loan.getMaturityDate()).thenReturn(LocalDate.of(2026, 11, 26));
+        when(loan.getLoanProduct()).thenReturn(loanProduct);
+        when(loanProduct.getPenaltyGracePeriod()).thenReturn(15);
+        when(loanProduct.getCharges()).thenReturn(Collections.emptyList());
+        when(loan.getSummary()).thenReturn(loanSummary);
+        when(loanSummary.getTotalPrincipalOutstanding()).thenReturn(principalOutstanding);
+        when(loanSummary.getTotalFeeChargesOutstanding()).thenReturn(new BigDecimal("8381.47"));
+        when(loanSummary.getTotalTaxChargesOutstanding()).thenReturn(new BigDecimal("441.13"));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class, CALLS_REAL_METHODS)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(LocalDate.of(2026, 12, 21));
+            loanChargeWritePlatformService.applyOverdueChargesForLoan(LOAN_ID, List.of(overdueInstallment));
+        }
+
+        assertEquals(0, principalOutstanding.compareTo(overdueInstallment.getPrincipalOverdue()));
+    }
+
+    @Test
+    void factorRateOverdueLpiSkipsWhenPrincipalOutstandingIsZeroEvenIfFeesRemain() {
+        final OverdueLoanScheduleData overdueInstallment = new OverdueLoanScheduleData(LOAN_ID, 3L, "2026-11-26",
+                new BigDecimal("0.082190"), "yyyy-MM-dd", "en", BigDecimal.ZERO, new BigDecimal("3082.19"), 1);
+        when(loan.isChargedOff()).thenReturn(false);
+        when(loan.isFactorRateEnabled()).thenReturn(true);
+        when(loan.getMaturityDate()).thenReturn(LocalDate.of(2026, 11, 26));
+        when(loan.getLoanProduct()).thenReturn(loanProduct);
+        when(loanProduct.getPenaltyGracePeriod()).thenReturn(15);
+        when(loan.getSummary()).thenReturn(loanSummary);
+        when(loanSummary.getTotalPrincipalOutstanding()).thenReturn(BigDecimal.ZERO);
+        when(loanSummary.getTotalFeeChargesOutstanding()).thenReturn(new BigDecimal("8381.47"));
+        when(loanSummary.getTotalTaxChargesOutstanding()).thenReturn(new BigDecimal("441.13"));
+
+        try (MockedStatic<DateUtils> mockedDateUtils = mockStatic(DateUtils.class, CALLS_REAL_METHODS)) {
+            mockedDateUtils.when(DateUtils::getBusinessLocalDate).thenReturn(LocalDate.of(2026, 12, 21));
+            loanChargeWritePlatformService.applyOverdueChargesForLoan(LOAN_ID, List.of(overdueInstallment));
+        }
+
+        verify(loanProduct, never()).getCharges();
     }
 
     private static Stream<Arguments> loanChargeAccrualTestCases() {

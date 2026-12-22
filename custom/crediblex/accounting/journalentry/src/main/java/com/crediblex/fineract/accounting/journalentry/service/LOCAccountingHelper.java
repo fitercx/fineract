@@ -18,12 +18,14 @@
  */
 package com.crediblex.fineract.accounting.journalentry.service;
 
+import com.crediblex.fineract.portfolio.loanaccount.util.SavingsToSavingsTransferContext;
 import java.math.BigDecimal;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.fineract.accounting.glaccount.domain.GLAccount;
 import org.apache.fineract.accounting.glaccount.domain.GLAccountRepository;
+import org.apache.fineract.accounting.journalentry.data.SavingsTransactionDTO;
 import org.apache.fineract.accounting.journalentry.domain.JournalEntryType;
 import org.apache.fineract.portfolio.account.domain.AccountTransferType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -41,6 +43,7 @@ public class LOCAccountingHelper {
     // LOC Product Short Names
     public static final String LOC_ACTIVATION_PRODUCT_SHORT_NAME = "LAA";
     public static final String RBF_PRODUCT_SHORT_NAME = "RBF";
+    public static final String FALLBACK_SAVINGS_PRODUCT_SHORT_NAME = "FBSA";
 
     // LOC Product External IDs
     public static final String LOC_RECEIVABLE_PRODUCT_EXTERNAL_ID = "LOC_INVOICE_DISCOUNTING";
@@ -502,6 +505,56 @@ public class LOCAccountingHelper {
             return LOC_ACTIVATION_PRODUCT_SHORT_NAME.equals(shortName);
         } catch (Exception e) {
             log.debug("LOCAccountingHelper: Error checking LOC Activation savings product for savingsProductId {}: {}", savingsProductId,
+                    e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Savings-to-savings transfers create no journal entries on either leg. A new transfer is recognised by
+     * {@link SavingsToSavingsTransferContext}, set by the transfer service around both legs. A reversed leg (transfer
+     * undo) is skipped only when it belongs to a savings-to-savings transfer and never had journal entries, so
+     * transfers journalled before this rule still reverse normally.
+     */
+    public boolean isSavingsToSavingsTransferWithoutJournals(SavingsTransactionDTO transaction) {
+        if (!transaction.isAccountTransfer()
+                || !(transaction.getTransactionType().isDeposit() || transaction.getTransactionType().isWithdrawal())) {
+            return false;
+        }
+        if (!transaction.isReversed()) {
+            return SavingsToSavingsTransferContext.isActive();
+        }
+        final Long savingsTransactionId = Long.parseLong(transaction.getTransactionId());
+        final String sql = """
+                SELECT COUNT(*) FROM m_account_transfer_transaction att
+                JOIN m_account_transfer_details d ON d.id = att.account_transfer_details_id
+                WHERE (att.from_savings_transaction_id = ? OR att.to_savings_transaction_id = ?)
+                  AND d.from_savings_account_id IS NOT NULL AND d.to_savings_account_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM acc_gl_journal_entry je WHERE je.savings_transaction_id = ?)
+                """;
+        final Integer count = jdbcTemplate.queryForObject(sql, Integer.class, savingsTransactionId, savingsTransactionId,
+                savingsTransactionId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * Check if savings product is the client Fallback Savings Account (short name FBSA).
+     *
+     * @param savingsProductId
+     *            The savings product ID
+     * @return true if it's the Fallback savings product
+     */
+    public boolean isFallbackSavingsProduct(Long savingsProductId) {
+        if (savingsProductId == null) {
+            return false;
+        }
+
+        try {
+            String sql = "SELECT short_name FROM m_savings_product WHERE id = ?";
+            String shortName = jdbcTemplate.queryForObject(sql, String.class, savingsProductId);
+            return FALLBACK_SAVINGS_PRODUCT_SHORT_NAME.equals(shortName);
+        } catch (Exception e) {
+            log.debug("LOCAccountingHelper: Error checking Fallback savings product for savingsProductId {}: {}", savingsProductId,
                     e.getMessage());
             return false;
         }

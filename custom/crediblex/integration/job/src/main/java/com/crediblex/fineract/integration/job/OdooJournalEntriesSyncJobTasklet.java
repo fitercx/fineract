@@ -28,10 +28,13 @@ import com.crediblex.fineract.integration.odoo.service.OdooJournalEntryService;
 import com.crediblex.fineract.integration.odoo.service.SlackNotificationService;
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanMonthlyAccrualJobAudit;
 import com.crediblex.fineract.portfolio.loanaccount.domain.LoanMonthlyAccrualJobAuditRepository;
+import com.crediblex.fineract.portfolio.loanaccount.service.BackdatedClosureAccrualAlertService;
+import com.crediblex.fineract.portfolio.loanaccount.service.BackdatedClosureAccrualAlertService.PendingAlert;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -60,6 +63,7 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     private final GLAccountRepository glAccountRepository;
     private final JdbcTemplate jdbcTemplate;
     private final LOCAccountingHelper locAccountingHelper;
+    private final BackdatedClosureAccrualAlertService backdatedClosureAccrualAlertService;
 
     // Optional: Slack notification service (only available if slack.enabled=true)
     private SlackNotificationService slackNotificationService;
@@ -87,14 +91,19 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     private static final String RF_INTEREST_INCOME_GL_CODE = "300008";
     private static final String RF_DEFERRED_INTEREST_INCOME_GL_CODE = "200084";
 
+    private static final String CASH_MARGIN_EVENT = "SAVINGS_DEPOSIT_TO_CASH_MARGIN";
     private static final String ODOO_ACCRUAL_JOURNAL_CODE = "ACCR";
     private static final String ODOO_EARLY_CLOSURE_JOURNAL_CODE = "BNK8";
+    private static final int MAX_CLOSURE_REVERSAL_ALERTS_PER_RUN = 40;
 
     @Override
     public RepeatStatus execute(StepContribution contribution, ChunkContext chunkContext) throws Exception {
         log.info("Starting Odoo Journal Entries Sync Job execution...");
 
         try {
+            // Step 0: Tell finance about summed accruals that a backdated closure reversed
+            sendClosureAccrualReversalAlerts();
+
             // Step 1: Process unposted loan accrual summations and create journal entries
             processLoanAccrualJournalEntries();
 
@@ -215,70 +224,23 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
                 }
             }
 
-            // Process entries without loan ID - only group SAVINGS_DEPOSIT_TO_CASH_MARGIN entries, process others
-            // individually
+            // Entries without loan ID: SAVINGS_DEPOSIT_TO_CASH_MARGIN entries are posted as one group, Fallback
+            // savings (FBSA) entries as one group per savings transaction. Any other entry without a loan stays
+            // pending.
             List<JournalEntryOdooSync> cashMarginEntries = entriesWithoutLoanId.stream()
-                    .filter(entry -> "SAVINGS_DEPOSIT_TO_CASH_MARGIN".equals(entry.getBusinessEventType())).collect(Collectors.toList());
+                    .filter(entry -> CASH_MARGIN_EVENT.equals(entry.getBusinessEventType())).collect(Collectors.toList());
 
-            // Process SAVINGS_DEPOSIT_TO_CASH_MARGIN entries as a group
+            List<List<JournalEntryOdooSync>> noLoanGroups = new ArrayList<>();
             if (!cashMarginEntries.isEmpty()) {
-                String businessEventType = "SAVINGS_DEPOSIT_TO_CASH_MARGIN";
-                log.info("Processing {} journal entries for business event type: {}", cashMarginEntries.size(), businessEventType);
+                noLoanGroups.add(cashMarginEntries);
+            }
+            noLoanGroups.addAll(groupFallbackSavingsEntriesByTransaction(entriesWithoutLoanId));
 
-                try {
-                    // Post all journal entries for this business event (may create multiple moves for different
-                    // journals)
-                    EntryProcessingResult result = processJournalEntriesForBusinessEvent(businessEventType, cashMarginEntries);
-
-                    successCount += result.getSuccessCount();
-                    failureCount += result.getFailureCount();
-                    movesCreated += result.getMovesCreated();
-
-                    // Collect failed entry details from result for Slack notification
-                    if (result.hasAnyFailure()) {
-                        // Build a map for O(1) lookup instead of O(n) stream filter for each failed entry
-                        Map<Long, JournalEntryOdooSync> entryById = cashMarginEntries.stream()
-                                .collect(Collectors.toMap(sync -> sync.getJournalEntry().getId(), sync -> sync));
-
-                        for (Map.Entry<Long, String> failedEntry : result.getFailedEntryIds().entrySet()) {
-                            Long failedEntryId = failedEntry.getKey();
-                            String errorMsg = failedEntry.getValue();
-
-                            JournalEntryOdooSync sync = entryById.get(failedEntryId);
-                            if (sync != null) {
-                                failedEntryDetails.add(createFailedEntryDetail(sync, errorMsg));
-                            }
-                        }
-                    }
-
-                    if (result.getSuccessCount() > 0) {
-                        log.info("Successfully posted {} out of {} journal entries for business event {} to Odoo across {} moves",
-                                result.getSuccessCount(), cashMarginEntries.size(), businessEventType, result.getMovesCreated());
-                    }
-                    if (result.getFailureCount() > 0) {
-                        log.warn("Failed to post {} out of {} journal entries for business event {}", result.getFailureCount(),
-                                cashMarginEntries.size(), businessEventType);
-                    }
-
-                } catch (Exception e) {
-                    // If enhanced processing fails completely, fall back to original behavior
-                    // Mark all entries as failed with the same error message (original behavior)
-                    String specificError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                    String detailedErrorMsg = String.format("Failed to post journal entries for business event %s to Odoo: %s",
-                            businessEventType, specificError);
-
-                    log.error("Failed to post journal entries for business event {} to Odoo - Error: {}", businessEventType, specificError,
-                            e);
-
-                    // Mark all entries as failed (original behavior)
-                    for (JournalEntryOdooSync sync : cashMarginEntries) {
-                        journalEntryOdooTrackingService.markAsFailed(sync.getJournalEntry().getId(), detailedErrorMsg);
-                        failureCount++;
-
-                        // Collect failed entry details for Slack notification
-                        failedEntryDetails.add(createFailedEntryDetail(sync, detailedErrorMsg));
-                    }
-                }
+            for (List<JournalEntryOdooSync> group : noLoanGroups) {
+                EntryProcessingResult result = processNoLoanGroup(group.get(0).getBusinessEventType(), group, failedEntryDetails);
+                successCount += result.getSuccessCount();
+                failureCount += result.getFailureCount();
+                movesCreated += result.getMovesCreated();
             }
 
             log.info("Odoo Journal Entries Sync Job completed - Success: {}, Failures: {}, Moves Created: {}", successCount, failureCount,
@@ -296,6 +258,71 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
 
         log.info("Completed Odoo Journal Entries Sync Job execution");
         return RepeatStatus.FINISHED;
+    }
+
+    /**
+     * Fallback savings (FBSA) entries grouped per savings transaction, so each Fineract transaction becomes its own
+     * balanced Odoo move. Rows tagged before the FBSA events existed (SAVINGS_DEPOSIT / SAVINGS_WITHDRAWAL) are not
+     * selected; finance posted those manually.
+     */
+    static List<List<JournalEntryOdooSync>> groupFallbackSavingsEntriesByTransaction(List<JournalEntryOdooSync> entriesWithoutLoanId) {
+        Map<Long, List<JournalEntryOdooSync>> byTransaction = new LinkedHashMap<>();
+        for (JournalEntryOdooSync entry : entriesWithoutLoanId) {
+            if (!JournalEntryOdooTrackingService.isFallbackSavingsEvent(entry.getBusinessEventType())
+                    || entry.getJournalEntry().getSavingsTransactionId() == null) {
+                continue;
+            }
+            byTransaction.computeIfAbsent(entry.getJournalEntry().getSavingsTransactionId(), k -> new ArrayList<>()).add(entry);
+        }
+        return new ArrayList<>(byTransaction.values());
+    }
+
+    /**
+     * Posts a group of journal entries that have no loan ID as one business event and collects failures for the Slack
+     * notification.
+     */
+    private EntryProcessingResult processNoLoanGroup(String businessEventType, List<JournalEntryOdooSync> entries,
+            List<FailedEntryDetail> failedEntryDetails) {
+        log.info("Processing {} journal entries for business event type: {}", entries.size(), businessEventType);
+
+        try {
+            EntryProcessingResult result = processJournalEntriesForBusinessEvent(businessEventType, entries);
+
+            if (result.hasAnyFailure()) {
+                Map<Long, JournalEntryOdooSync> entryById = entries.stream()
+                        .collect(Collectors.toMap(sync -> sync.getJournalEntry().getId(), sync -> sync));
+                for (Map.Entry<Long, String> failedEntry : result.getFailedEntryIds().entrySet()) {
+                    JournalEntryOdooSync sync = entryById.get(failedEntry.getKey());
+                    if (sync != null) {
+                        failedEntryDetails.add(createFailedEntryDetail(sync, failedEntry.getValue()));
+                    }
+                }
+            }
+
+            if (result.getSuccessCount() > 0) {
+                log.info("Successfully posted {} out of {} journal entries for business event {} to Odoo across {} moves",
+                        result.getSuccessCount(), entries.size(), businessEventType, result.getMovesCreated());
+            }
+            if (result.getFailureCount() > 0) {
+                log.warn("Failed to post {} out of {} journal entries for business event {}", result.getFailureCount(), entries.size(),
+                        businessEventType);
+            }
+            return result;
+
+        } catch (Exception e) {
+            String specificError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String detailedErrorMsg = String.format("Failed to post journal entries for business event %s to Odoo: %s", businessEventType,
+                    specificError);
+            log.error("Failed to post journal entries for business event {} to Odoo - Error: {}", businessEventType, specificError, e);
+
+            Map<Long, String> failedEntryIds = new HashMap<>();
+            for (JournalEntryOdooSync sync : entries) {
+                journalEntryOdooTrackingService.markAsFailed(sync.getJournalEntry().getId(), detailedErrorMsg);
+                failedEntryIds.put(sync.getJournalEntry().getId(), detailedErrorMsg);
+                failedEntryDetails.add(createFailedEntryDetail(sync, detailedErrorMsg));
+            }
+            return new EntryProcessingResult(List.of(), failedEntryIds, 0, Map.of());
+        }
     }
 
     /**
@@ -321,6 +348,28 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
         } catch (Exception e) {
             log.warn("Could not check LOC type for loan {}; leaving its journal entries pending", loanId, e);
             return true;
+        }
+    }
+
+    /**
+     * Rows stay unsent when Slack is disabled or fails, so they go out on a later run. Capped per run to stay within
+     * Slack's 50-block message limit.
+     */
+    private void sendClosureAccrualReversalAlerts() {
+        if (slackNotificationService == null) {
+            return;
+        }
+        try {
+            final List<PendingAlert> pending = backdatedClosureAccrualAlertService.findPending(MAX_CLOSURE_REVERSAL_ALERTS_PER_RUN);
+            if (pending.isEmpty()) {
+                return;
+            }
+            if (slackNotificationService.sendClosureAccrualReversalNotification(pending.stream().map(PendingAlert::toSlackLine).toList())) {
+                backdatedClosureAccrualAlertService.markAlerted(pending.stream().map(PendingAlert::id).toList());
+                log.info("Alerted finance about {} accrual(s) reversed by backdated closures", pending.size());
+            }
+        } catch (Exception e) {
+            log.error("Closure accrual reversal alert failed; it will be retried on the next run", e);
         }
     }
 
