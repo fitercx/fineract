@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.1.xsd">
+
+    <!--
+      LMS-196: loans created before the inactive-marker change have no early-settlement row when the fee was
+      removed at creation. Foreclosure then auto-applies the LMS-141 fee. Insert the same inactive zero-amount
+      marker the application now writes, but only when the CREATE command JSON contains a charges array that
+      omits the product early-settlement charge. A CREATE with no charges key is left unmarked so LMS-141 still
+      applies. A loan is marked only when the fee was already available on that product: either changelog 0077 had
+      already linked the fee to every product, or another loan on the same product already carried the fee. Loans
+      created before the product had the fee are left unmarked so LMS-141 can still apply it. Pending-tab deletes
+      that physically removed the row cannot be identified after the fact, because the DELETE command JSON is empty
+      and that row is already gone.
+    -->
+    <changeSet id="0079-lms-196-early-settlement-omission-marker" author="crediblex">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <tableExists tableName="m_loan"/>
+            <tableExists tableName="m_loan_charge"/>
+            <tableExists tableName="m_charge"/>
+            <tableExists tableName="m_product_loan_charge"/>
+            <tableExists tableName="m_portfolio_command_source"/>
+            <tableExists tableName="databasechangelog"/>
+        </preConditions>
+        <comment>Insert inactive early-settlement markers for loans whose create request sent charges without that fee.</comment>
+        <sql><![CDATA[
+            INSERT INTO m_loan_charge (
+                loan_id, charge_id, is_penalty, charge_time_enum, due_for_collection_as_of_date,
+                charge_calculation_enum, charge_payment_mode_enum, charge_amount_or_percentage,
+                amount, amount_outstanding_derived, is_paid_derived, waived, is_active,
+                submitted_on_date, created_on_utc, last_modified_on_utc, created_by, last_modified_by,
+                is_taxes_paid_derived, is_taxes_waived_derived
+            )
+            SELECT
+                l.id,
+                c.id,
+                FALSE,
+                c.charge_time_enum,
+                COALESCE(l.expected_disbursedon_date, l.submittedon_date, CURRENT_DATE),
+                c.charge_calculation_enum,
+                COALESCE(c.charge_payment_mode_enum, 0),
+                0,
+                0,
+                0,
+                FALSE,
+                FALSE,
+                FALSE,
+                COALESCE(l.submittedon_date, CURRENT_DATE),
+                NOW(),
+                NOW(),
+                COALESCE(l.created_by, 1),
+                COALESCE(l.last_modified_by, l.created_by, 1),
+                FALSE,
+                FALSE
+            FROM m_loan l
+            JOIN m_product_loan_charge plc ON plc.product_loan_id = l.product_id
+            JOIN m_charge c ON c.id = plc.charge_id
+            WHERE c.is_deleted = FALSE
+              AND c.charge_applies_to_enum = 1
+              AND c.is_penalty = FALSE
+              AND (
+                    LOWER(c.name) LIKE '%early settlement%'
+                 OR LOWER(c.name) LIKE '%foreclosure%'
+                 OR LOWER(c.name) LIKE '%early closure%'
+                 OR LOWER(c.name) LIKE '%prepayment%'
+              )
+              AND NOT EXISTS (
+                    SELECT 1
+                    FROM m_loan_charge lc
+                    WHERE lc.loan_id = l.id
+                      AND lc.charge_id = c.id
+              )
+              AND EXISTS (
+                    SELECT 1
+                    FROM m_portfolio_command_source pcs
+                    WHERE pcs.loan_id = l.id
+                      AND pcs.entity_name = 'LOAN'
+                      AND pcs.action_name = 'CREATE'
+                      AND pcs.status = 1
+                      AND pcs.command_as_json LIKE '{%'
+                      AND jsonb_exists(pcs.command_as_json::jsonb, 'charges')
+                      AND jsonb_typeof(pcs.command_as_json::jsonb -> 'charges') = 'array'
+                      AND NOT EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements(pcs.command_as_json::jsonb -> 'charges') AS charge_json
+                            WHERE (charge_json ->> 'chargeId') ~ '^[0-9]+$'
+                              AND (charge_json ->> 'chargeId')::bigint = c.id
+                      )
+              )
+              AND (
+                    EXISTS (
+                          SELECT 1
+                          FROM databasechangelog d
+                          WHERE d.id = '0077-link-early-closure-fee-to-all-loan-products'
+                            AND l.submittedon_date >= d.dateexecuted::date
+                    )
+                 OR EXISTS (
+                          SELECT 1
+                          FROM m_loan earlier
+                          JOIN m_loan_charge earlier_fee ON earlier_fee.loan_id = earlier.id
+                          WHERE earlier.product_id = l.product_id
+                            AND earlier_fee.charge_id = c.id
+                            AND earlier.id <> l.id
+                            AND earlier.submittedon_date <= l.submittedon_date
+                    )
+              );
+        ]]></sql>
+    </changeSet>
+
+</databaseChangeLog>
