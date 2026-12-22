@@ -25,12 +25,8 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 
 /**
- * Pure day-count pro-ration formula for early-repayment interest reduction. Used by both
- * {@link EarlyRepaymentInterestHookImpl} (backend allocation) and the penalty/outstanding-amount calculators (UI
- * display), so both surfaces agree on the reduced interest amount.
- * <p>
- * Applies uniformly across all loan transaction-processing strategies and product types (including Factor Rate) without
- * any change to product configuration.
+ * Pure day-count pro-ration formula. Regular repayment no longer uses this reduction; foreclosure prorates interest on
+ * its own quote. Kept so historical day-count calculations and tests remain available.
  */
 public final class EarlyRepaymentInterestCalculator {
 
