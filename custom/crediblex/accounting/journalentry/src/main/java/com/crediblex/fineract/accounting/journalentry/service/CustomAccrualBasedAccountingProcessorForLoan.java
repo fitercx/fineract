@@ -82,11 +82,12 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                     transactionDate, overpaymentPortion);
         }
 
-        // LOC Receivable: Post upfront interest and fee receivables with deferred income
+        // LOC Receivable: Post upfront interest and fee receivables with deferred income.
+        // Factoring follows the Factoring journal sheet: disbursal is principal only, and interest is accrued later.
         if (loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
             // 1. Upfront Interest Receivable -> Deferred Income
             BigDecimal totalInterest = loanDTO.getTotalContractualInterest();
-            if (MathUtil.isGreaterThanZero(totalInterest)) {
+            if (MathUtil.isGreaterThanZero(totalInterest) && !locAccountingHelper.isFactoringLocLoan(loanId)) {
                 this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                         AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
                         transactionId, transactionDate, totalInterest);
@@ -268,8 +269,7 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
         // handle interest payment of writeOff
         if (interestAmount != null && interestAmount.compareTo(BigDecimal.ZERO) > 0) {
             totalDebitAmount = totalDebitAmount.add(interestAmount);
-            GLAccount account = this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
-                    AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), paymentTypeId);
+            GLAccount account = resolveInterestReceivableAccount(loanDTO, loanProductId, paymentTypeId);
             if (accountMap.containsKey(account)) {
                 BigDecimal amount = accountMap.get(account).add(interestAmount);
                 accountMap.put(account, amount);
@@ -527,7 +527,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
         // Combine interest and fees to avoid multiple entries to the same Deferred Income account
         if (loanDTO instanceof CustomLoanDTO) {
             CustomLoanDTO customLoanDTO = (CustomLoanDTO) loanDTO;
-            if (customLoanDTO.isLocReceivable() && customLoanDTO.isPeriodicAccrualBasedAccountingEnabled() && !writeOff) {
+            if (customLoanDTO.isLocReceivable() && customLoanDTO.isPeriodicAccrualBasedAccountingEnabled() && !writeOff
+                    && !locAccountingHelper.isFactoringLocLoan(loanId)) {
 
                 // For LOC receivable: Only unwind deferred income for unaccrued interest (early payment scenario)
                 // Fees are NOT included in deferred income - they are installment fees handled through standard accrual
@@ -584,7 +585,7 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                     }
                 } else if (locAccountingHelper.isFactoringLocLoan(loanId)) {
                     debitFactoringClearing(office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
-                            totalDebitAmount);
+                            totalDebitAmount, writeOff);
                 } else if (loanTransactionDTO.isAccountTransfer()) {
                     // For account transfers (repayment from savings to loan):
                     // - RBF products: Use GL 210003 (Working Capital Loan)
@@ -767,8 +768,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                 LOCAccountingHelper.LOC_RECEIVABLE_UNEARNED_INTEREST_REFUND_GL_CODE, loanId);
         final GLAccount deferredInterestAccount = requireGlAccount(locAccountingHelper.getReceivableLOCDeferredInterestGLAccount(),
                 LOCAccountingHelper.LOC_RECEIVABLE_DEFERRED_INTEREST_GL_CODE, loanId);
-        final GLAccount interestReceivableAccount = this.helper.getLinkedGLAccountForLoanProduct(loanDTO.getLoanProductId(),
-                AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), loanTransactionDTO.getPaymentTypeId());
+        final GLAccount interestReceivableAccount = resolveInterestReceivableAccount(loanDTO, loanDTO.getLoanProductId(),
+                loanTransactionDTO.getPaymentTypeId());
 
         final Office office = this.helper.getOfficeById(loanDTO.getOfficeId());
         final String suffix = LOCAccountingHelper.FORECLOSURE_REFUND_TRANSACTION_SUFFIX;
@@ -814,6 +815,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
 
         if (loanDTO != null && loanDTO.isFactorRateEnabled()) {
             createFactorRateAccrualEntries(loanDTO, loanTransactionDTO, office);
+        } else if (loanDTO != null && locAccountingHelper.isFactoringLocLoan(loanDTO.getLoanId())) {
+            createFactoringAccrualEntries(loanDTO, loanTransactionDTO, office);
         } else if (loanDTO != null && loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
             // For LOC receivable periodic loans, unwind deferred income instead of creating new receivables
             unwindDeferredIncomeForAccrual(loanDTO, loanTransactionDTO, office);
@@ -1004,26 +1007,12 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
     private void debitFeesReceivable(final CustomLoanDTO loanDTO, final Office office, final String currencyCode, final Long loanProductId,
             final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
             final BigDecimal amount) {
-        if (locAccountingHelper.isFactoringLocLoan(loanId)) {
-            final GLAccount factoringFees = locAccountingHelper.getFactoringFeeReceivableGLAccount();
-            if (factoringFees != null) {
-                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
-                        factoringFees);
-                return;
-            }
-        }
         this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                 AccountingConstants.AccrualAccountsForLoan.FEES_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
                 transactionDate, amount);
     }
 
     private GLAccount feesReceivableAccount(final LoanDTO loanDTO, final Long loanProductId, final Long paymentTypeId) {
-        if (locAccountingHelper.isFactoringLocLoan(loanDTO.getLoanId())) {
-            final GLAccount factoringFees = locAccountingHelper.getFactoringFeeReceivableGLAccount();
-            if (factoringFees != null) {
-                return factoringFees;
-            }
-        }
         return this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
                 AccountingConstants.AccrualAccountsForLoan.FEES_RECEIVABLE.getValue(), paymentTypeId);
     }
@@ -1031,14 +1020,6 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
     private void creditFeeIncome(final CustomLoanDTO loanDTO, final Office office, final String currencyCode, final Long loanProductId,
             final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
             final BigDecimal amount) {
-        if (locAccountingHelper.isFactoringLocLoan(loanId)) {
-            final GLAccount factoringIncome = locAccountingHelper.getFactoringIncomeGLAccount();
-            if (factoringIncome != null) {
-                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
-                        factoringIncome);
-                return;
-            }
-        }
         this.helper.createCreditJournalEntryForLoan(office, currencyCode,
                 AccountingConstants.AccrualAccountsForLoan.INCOME_FROM_FEES.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
                 transactionDate, amount);
@@ -1048,7 +1029,7 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
             final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
             final BigDecimal amount) {
         if (locAccountingHelper.isFactoringLocLoan(loanId)) {
-            final GLAccount factoringIncome = locAccountingHelper.getFactoringIncomeGLAccount();
+            final GLAccount factoringIncome = locAccountingHelper.getFactoringInterestIncomeGLAccount();
             if (factoringIncome != null) {
                 this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
                         factoringIncome);
@@ -1060,6 +1041,46 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                 transactionId, transactionDate, amount);
     }
 
+    private GLAccount resolveInterestReceivableAccount(final LoanDTO loanDTO, final Long loanProductId, final Long paymentTypeId) {
+        if (locAccountingHelper.isFactoringLocLoan(loanDTO.getLoanId())) {
+            final GLAccount factoringInterestReceivable = locAccountingHelper.getFactoringInterestReceivableGLAccount();
+            if (factoringInterestReceivable != null) {
+                return factoringInterestReceivable;
+            }
+        }
+        return this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
+                AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), paymentTypeId);
+    }
+
+    private void createFactoringAccrualEntries(final CustomLoanDTO loanDTO, final LoanTransactionDTO loanTransactionDTO,
+            final Office office) {
+        final BigDecimal interestAmount = loanTransactionDTO.getInterest();
+        if (interestAmount == null || interestAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        final GLAccount interestReceivable = locAccountingHelper.getFactoringInterestReceivableGLAccount();
+        final GLAccount interestIncome = locAccountingHelper.getFactoringInterestIncomeGLAccount();
+        if (interestReceivable == null || interestIncome == null) {
+            log.warn("Factoring interest GL {} or {} not found. Falling back to standard accrual for loan {}",
+                    LOCAccountingHelper.FACTORING_INTEREST_RECEIVABLE_GL_CODE, LOCAccountingHelper.FACTORING_INTEREST_INCOME_GL_CODE,
+                    loanDTO.getLoanId());
+            super.createJournalEntriesForAccruals(loanDTO, loanTransactionDTO, office);
+            return;
+        }
+        final boolean adjustment = loanTransactionDTO.getTransactionType().isAccrualAdjustment();
+        if (adjustment) {
+            this.helper.createDebitJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanDTO.getLoanId(),
+                    loanTransactionDTO.getTransactionId(), loanTransactionDTO.getTransactionDate(), interestAmount, interestIncome);
+            this.helper.createCreditJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanDTO.getLoanId(),
+                    loanTransactionDTO.getTransactionId(), loanTransactionDTO.getTransactionDate(), interestAmount, interestReceivable);
+        } else {
+            this.helper.createDebitJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanDTO.getLoanId(),
+                    loanTransactionDTO.getTransactionId(), loanTransactionDTO.getTransactionDate(), interestAmount, interestReceivable);
+            this.helper.createCreditJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanDTO.getLoanId(),
+                    loanTransactionDTO.getTransactionId(), loanTransactionDTO.getTransactionDate(), interestAmount, interestIncome);
+        }
+    }
+
     private void creditFactoringPayable(final CustomLoanDTO loanDTO, final Office office, final String currencyCode,
             final Long loanProductId, final Long paymentTypeId, final Long loanId, final String transactionId,
             final LocalDate transactionDate) {
@@ -1067,10 +1088,10 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
         if (payable != null) {
             this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate,
                     loanDTO.getNetDisbursalAmount(), payable);
-            log.info("Factoring LOC disbursement credited GL {} for loan {}", LOCAccountingHelper.FACTOR_RATE_PAYABLE_GL_CODE, loanId);
+            log.info("Factoring LOC disbursement credited GL {} for loan {}", LOCAccountingHelper.FACTORING_PAYABLE_GL_CODE, loanId);
         } else {
             log.warn("GL {} not found, falling back to LIABILITY_TRANSFER for Factoring loan {}",
-                    LOCAccountingHelper.FACTOR_RATE_PAYABLE_GL_CODE, loanId);
+                    LOCAccountingHelper.FACTORING_PAYABLE_GL_CODE, loanId);
             this.helper.createCreditJournalEntryForLoan(office, currencyCode,
                     AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
                     transactionId, transactionDate, loanDTO.getNetDisbursalAmount());
@@ -1078,17 +1099,41 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
     }
 
     private void debitFactoringClearing(final Office office, final String currencyCode, final Long loanProductId, final Long paymentTypeId,
-            final Long loanId, final String transactionId, final LocalDate transactionDate, final BigDecimal amount) {
+            final Long loanId, final String transactionId, final LocalDate transactionDate, final BigDecimal amount,
+            final boolean writeOff) {
+        BigDecimal cashMarginAmount = BigDecimal.ZERO;
+        if (!writeOff && locAccountingHelper.isFactoringLoanFullySettled(loanId)
+                && !locAccountingHelper.hasOtherActiveFactoringLoansOnSameLoc(loanId)) {
+            cashMarginAmount = locAccountingHelper.getOutstandingFactoringCashMarginForLoan(loanId);
+            if (cashMarginAmount.compareTo(amount) > 0) {
+                cashMarginAmount = amount;
+            }
+        }
+        final BigDecimal clearingAmount = amount.subtract(cashMarginAmount);
         final GLAccount clearing = locAccountingHelper.getFactoringClearingGLAccount();
         if (clearing != null) {
-            this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount, clearing);
-            log.info("Factoring LOC repayment debited GL {} for loan {}", LOCAccountingHelper.FACTOR_RATE_CLEARING_GL_CODE, loanId);
+            if (clearingAmount.compareTo(BigDecimal.ZERO) > 0) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, clearingAmount,
+                        clearing);
+                log.info("Factoring LOC repayment debited GL {} for loan {}", LOCAccountingHelper.FACTORING_CLEARING_GL_CODE, loanId);
+            }
         } else {
             log.warn("GL {} not found, falling back to LIABILITY_TRANSFER for Factoring loan {}",
-                    LOCAccountingHelper.FACTOR_RATE_CLEARING_GL_CODE, loanId);
+                    LOCAccountingHelper.FACTORING_CLEARING_GL_CODE, loanId);
             this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                     AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
-                    transactionId, transactionDate, amount);
+                    transactionId, transactionDate, clearingAmount.compareTo(BigDecimal.ZERO) > 0 ? clearingAmount : amount);
+        }
+        if (cashMarginAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount cashMargin = locAccountingHelper.getFactoringCashMarginGLAccount();
+            if (cashMargin != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, cashMarginAmount,
+                        cashMargin);
+                log.info("Factoring LOC closure released GL {} for loan {}", LOCAccountingHelper.FACTORING_CASH_MARGIN_GL_CODE, loanId);
+            } else if (clearing != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, cashMarginAmount,
+                        clearing);
+            }
         }
     }
 

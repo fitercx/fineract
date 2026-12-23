@@ -107,6 +107,59 @@ class CustomAccrualBasedAccountingProcessorForLoanFactoringTest {
         verify(locAccountingHelper, never()).getFactoringPayableGLAccount();
     }
 
+    @Test
+    void factoringDisbursementDoesNotPostReceivableUpfrontInterest() {
+        when(locAccountingHelper.isFactoringLocLoan(LOAN_ID)).thenReturn(true);
+        CustomLoanDTO loan = factoringLoan();
+        loan.setLocReceivable(true);
+        loan.setTotalContractualInterest(new BigDecimal("313.36"));
+
+        processor.createJournalEntriesForDisbursements(loan, disbursement(), office);
+
+        verify(helper, never()).createDebitJournalEntryForLoan(office, CURRENCY,
+                AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), PRODUCT_ID, null, LOAN_ID, TRANSACTION_ID,
+                DISBURSE_DATE, new BigDecimal("313.36"));
+        verify(helper, never()).createCreditJournalEntryForLoan(office, CURRENCY,
+                AccountingConstants.AccrualAccountsForLoan.DEFERRED_INCOME.getValue(), PRODUCT_ID, null, LOAN_ID, TRANSACTION_ID,
+                DISBURSE_DATE, new BigDecimal("313.36"));
+    }
+
+    @Test
+    void receivableDisbursementStillPostsUpfrontInterest() {
+        when(locAccountingHelper.isFactoringLocLoan(LOAN_ID)).thenReturn(false);
+        CustomLoanDTO loan = factoringLoan();
+        loan.setLocReceivable(true);
+        loan.setTotalContractualInterest(new BigDecimal("313.36"));
+
+        processor.createJournalEntriesForDisbursements(loan, disbursement(), office);
+
+        verify(helper).createDebitJournalEntryForLoan(office, CURRENCY,
+                AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), PRODUCT_ID, null, LOAN_ID, TRANSACTION_ID,
+                DISBURSE_DATE, new BigDecimal("313.36"));
+        verify(helper).createCreditJournalEntryForLoan(office, CURRENCY,
+                AccountingConstants.AccrualAccountsForLoan.DEFERRED_INCOME.getValue(), PRODUCT_ID, null, LOAN_ID, TRANSACTION_ID,
+                DISBURSE_DATE, new BigDecimal("313.36"));
+        verify(helper).createCreditJournalEntryForLoan(office, CURRENCY, LOAN_ID, TRANSACTION_ID, DISBURSE_DATE, PRINCIPAL,
+                invoiceDiscountingPayable);
+    }
+
+    @Test
+    void payableDisbursementStillCreditsPayableLocAccount() {
+        when(locAccountingHelper.isFactoringLocLoan(LOAN_ID)).thenReturn(false);
+        when(locAccountingHelper.isLOCReceivableLoanProduct(PRODUCT_ID)).thenReturn(false);
+        when(locAccountingHelper.isPayableLOCProduct(PRODUCT_ID)).thenReturn(true);
+        GLAccount payableLoc = mock(GLAccount.class);
+        when(locAccountingHelper.getPayableLOCGLAccount()).thenReturn(payableLoc);
+        CustomLoanDTO loan = factoringLoan();
+        loan.setLocReceivable(false);
+
+        processor.createJournalEntriesForDisbursements(loan, disbursement(), office);
+
+        verify(helper).createCreditJournalEntryForLoan(office, CURRENCY, LOAN_ID, TRANSACTION_ID, DISBURSE_DATE, PRINCIPAL, payableLoc);
+        verify(locAccountingHelper, never()).getFactoringPayableGLAccount();
+        verify(locAccountingHelper, never()).getFactoringLoanReceivableGLAccount();
+    }
+
     private void inject(String fieldName, Object value) throws Exception {
         Field field = CustomAccrualBasedAccountingProcessorForLoan.class.getDeclaredField(fieldName);
         field.setAccessible(true);

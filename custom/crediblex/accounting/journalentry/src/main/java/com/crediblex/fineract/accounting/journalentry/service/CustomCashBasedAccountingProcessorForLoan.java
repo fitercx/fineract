@@ -313,9 +313,6 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
                                 AccountingConstants.CashAccountsForLoan.INCOME_FROM_FEES.getValue(), loanProductId, loanId, transactionId,
                                 transactionDate, feesAmount, loanTransactionDTO.getFeePayments());
                     }
-                } else if (locAccountingHelper.isFactoringLocLoan(loanId) && locAccountingHelper.getFactoringIncomeGLAccount() != null) {
-                    this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, feesAmount,
-                            locAccountingHelper.getFactoringIncomeGLAccount());
                 } else {
                     this.helper.createCreditJournalEntryForLoanCharges(office, currencyCode,
                             AccountingConstants.CashAccountsForLoan.INCOME_FROM_FEES.getValue(), loanProductId, loanId, transactionId,
@@ -633,7 +630,7 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
             final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
             final BigDecimal amount) {
         if (locAccountingHelper.isFactoringLocLoan(loanId)) {
-            final GLAccount factoringIncome = locAccountingHelper.getFactoringIncomeGLAccount();
+            final GLAccount factoringIncome = locAccountingHelper.getFactoringInterestIncomeGLAccount();
             if (factoringIncome != null) {
                 this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
                         factoringIncome);
@@ -660,13 +657,34 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
 
     private void debitFactoringClearing(final Office office, final String currencyCode, final Long loanProductId, final Long paymentTypeId,
             final Long loanId, final String transactionId, final LocalDate transactionDate, final BigDecimal amount) {
+        BigDecimal cashMarginAmount = BigDecimal.ZERO;
+        if (locAccountingHelper.isFactoringLoanFullySettled(loanId) && !locAccountingHelper.hasOtherActiveFactoringLoansOnSameLoc(loanId)) {
+            cashMarginAmount = locAccountingHelper.getOutstandingFactoringCashMarginForLoan(loanId);
+            if (cashMarginAmount.compareTo(amount) > 0) {
+                cashMarginAmount = amount;
+            }
+        }
+        final BigDecimal clearingAmount = amount.subtract(cashMarginAmount);
         final GLAccount clearing = locAccountingHelper.getFactoringClearingGLAccount();
         if (clearing != null) {
-            this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount, clearing);
+            if (clearingAmount.compareTo(BigDecimal.ZERO) > 0) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, clearingAmount,
+                        clearing);
+            }
         } else {
             this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                     AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
-                    transactionId, transactionDate, amount);
+                    transactionId, transactionDate, clearingAmount.compareTo(BigDecimal.ZERO) > 0 ? clearingAmount : amount);
+        }
+        if (cashMarginAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount cashMargin = locAccountingHelper.getFactoringCashMarginGLAccount();
+            if (cashMargin != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, cashMarginAmount,
+                        cashMargin);
+            } else if (clearing != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, cashMarginAmount,
+                        clearing);
+            }
         }
     }
 }
