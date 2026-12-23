@@ -32,6 +32,32 @@ class KfsScheduleAmountsTest {
     }
 
     @Test
+    void rbfInstallmentIgnoresFeeAndTax() {
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("3204.14"), new BigDecimal("315.83"), new BigDecimal("10.00"),
+                new BigDecimal("10.00"), "RBF")).isEqualByComparingTo("3519.97");
+    }
+
+    @Test
+    void invoiceAndPayablesInstallmentsStayPrincipalPlusInterest() {
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("8000.00"), new BigDecimal("355.07"), BigDecimal.ZERO, BigDecimal.ZERO,
+                "INVOICE_DISCOUNTING")).isEqualByComparingTo("8355.07");
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("8000.00"), new BigDecimal("355.07"), BigDecimal.ZERO, BigDecimal.ZERO,
+                "PAYABLES_FINANCE")).isEqualByComparingTo("8355.07");
+    }
+
+    @Test
+    void factorRateInstallmentIncludesFeeAndTax() {
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("1650.78"), BigDecimal.ZERO, new BigDecimal("15769.80"),
+                new BigDecimal("9.22"), "FACTOR_RATE")).isEqualByComparingTo("17429.80");
+    }
+
+    @Test
+    void receivableLocInstallmentIncludesFeeAndTax() {
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("7857.91"), BigDecimal.ZERO, new BigDecimal("834.08"),
+                new BigDecimal("43.90"), "FACTOR_RATE")).isEqualByComparingTo("8735.89");
+    }
+
+    @Test
     void fullyWaivedLpiPrintsZeroLateFee() {
         assertThat(KfsScheduleAmounts.lateFee(new BigDecimal("2.68"), new BigDecimal("2.68"), BigDecimal.ZERO))
                 .isEqualByComparingTo(BigDecimal.ZERO);
@@ -44,13 +70,22 @@ class KfsScheduleAmountsTest {
     }
 
     @Test
-    void unwaivedLpiRemainsOnLateFee() {
-        assertThat(KfsScheduleAmounts.lateFee(new BigDecimal("45.56"), BigDecimal.ZERO, BigDecimal.ZERO)).isEqualByComparingTo("45.56");
+    void writtenOffLpiIsExcludedFromLateFee() {
+        assertThat(KfsScheduleAmounts.lateFee(new BigDecimal("45.56"), BigDecimal.ZERO, new BigDecimal("45.56")))
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(KfsScheduleAmounts.lateFee(new BigDecimal("45.56"), new BigDecimal("10.00"), new BigDecimal("5.56")))
+                .isEqualByComparingTo("30.00");
     }
 
     @Test
-    void totalRepayableIsPrincipalPlusInterest() {
-        assertThat(KfsScheduleAmounts.totalRepayable(new BigDecimal("20000.00"), new BigDecimal("1119.84")))
-                .isEqualByComparingTo("21119.84");
+    void nullPenaltyAmountsAreTreatedAsZero() {
+        assertThat(KfsScheduleAmounts.lateFee(null, null, null)).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(KfsScheduleAmounts.installmentAmount(null, null, null, null, "FACTOR_RATE")).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(KfsScheduleAmounts.installmentAmount(null, null)).isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    void unwaivedLpiRemainsOnLateFee() {
+        assertThat(KfsScheduleAmounts.lateFee(new BigDecimal("45.56"), BigDecimal.ZERO, BigDecimal.ZERO)).isEqualByComparingTo("45.56");
     }
 }

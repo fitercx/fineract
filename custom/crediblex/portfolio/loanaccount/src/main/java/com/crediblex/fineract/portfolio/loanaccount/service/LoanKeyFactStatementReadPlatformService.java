@@ -50,7 +50,8 @@ public class LoanKeyFactStatementReadPlatformService {
         response.put("template", retrieveTemplate(productType));
         response.put("loan", loan.toMap(productType));
         response.put("charges", retrieveCharges(loanId));
-        response.put("repaymentSchedule", retrieveSchedule(loanId, loan.principal != null ? loan.principal : loan.approvedPrincipal));
+        response.put("repaymentSchedule",
+                retrieveSchedule(loanId, loan.principal != null ? loan.principal : loan.approvedPrincipal, productType));
         return response;
     }
 
@@ -138,7 +139,7 @@ public class LoanKeyFactStatementReadPlatformService {
         }, loanId);
     }
 
-    private List<Map<String, Object>> retrieveSchedule(final Long loanId, final BigDecimal openingPrincipal) {
+    private List<Map<String, Object>> retrieveSchedule(final Long loanId, final BigDecimal openingPrincipal, final String productType) {
         final String sql = """
                 SELECT
                     installment,
@@ -146,6 +147,7 @@ public class LoanKeyFactStatementReadPlatformService {
                     principal_amount,
                     interest_amount,
                     fee_charges_amount,
+                    tax_charges_amount,
                     penalty_charges_amount,
                     penalty_charges_waived_derived,
                     penalty_charges_writtenoff_derived,
@@ -163,11 +165,12 @@ public class LoanKeyFactStatementReadPlatformService {
             BigDecimal principal = nvl(rs.getBigDecimal("principal_amount"));
             BigDecimal interest = nvl(rs.getBigDecimal("interest_amount"));
             BigDecimal fees = nvl(rs.getBigDecimal("fee_charges_amount"));
+            BigDecimal tax = nvl(rs.getBigDecimal("tax_charges_amount"));
             BigDecimal penalties = nvl(rs.getBigDecimal("penalty_charges_amount"));
             BigDecimal penaltiesWaived = nvl(rs.getBigDecimal("penalty_charges_waived_derived"));
             BigDecimal penaltiesWrittenOff = nvl(rs.getBigDecimal("penalty_charges_writtenoff_derived"));
             BigDecimal lateFee = KfsScheduleAmounts.lateFee(penalties, penaltiesWaived, penaltiesWrittenOff);
-            BigDecimal total = KfsScheduleAmounts.installmentAmount(principal, interest);
+            BigDecimal total = KfsScheduleAmounts.installmentAmount(principal, interest, fees, tax, productType);
             outstandingPrincipal[0] = outstandingPrincipal[0].subtract(principal).max(BigDecimal.ZERO);
 
             Map<String, Object> row = new LinkedHashMap<>();
@@ -177,11 +180,11 @@ public class LoanKeyFactStatementReadPlatformService {
             row.put("principalDue", principal);
             row.put("interestDue", interest);
             row.put("feeChargesDue", fees);
+            row.put("taxChargesDue", tax);
             row.put("penaltyChargesDue", penalties);
-            row.put("penaltyChargesWaived", penaltiesWaived);
             // Late fee excludes waived / written-off LPI (0.00 when the installment LPI is fully waived)
             row.put("lateFee", lateFee);
-            // Instalment Amount matches LMS EMI: Principal + Interest
+            // Factor Rate / receivable LMS EMI is Principal + Interest + fee + tax. Other products stay Principal + Interest.
             row.put("totalDue", total);
             row.put("paid",
                     nvl(rs.getBigDecimal("principal_completed_derived")).add(nvl(rs.getBigDecimal("interest_completed_derived")))

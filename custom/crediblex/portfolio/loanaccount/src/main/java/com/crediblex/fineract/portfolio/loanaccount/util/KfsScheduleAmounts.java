@@ -21,23 +21,31 @@ package com.crediblex.fineract.portfolio.loanaccount.util;
 import java.math.BigDecimal;
 
 /**
- * KFS Section 3 amounts. Instalment Amount matches LMS EMI (Principal + Interest). Late Fee excludes waived and
- * written-off LPI so waived rows print 0.00 and stay out of KFS totals.
+ * KFS Section 3 amounts. RBF, Invoice Discounting, and Payables Finance instalments are Principal + Interest. Factor Rate
+ * and receivable LOC instalments also include the factor-rate fee and its tax, matching LMS EMI. Late Fee excludes waived
+ * and written-off LPI so waived rows print 0.00 and stay out of KFS totals.
  */
 public final class KfsScheduleAmounts {
+
+    public static final String FACTOR_RATE = "FACTOR_RATE";
 
     private KfsScheduleAmounts() {}
 
     public static BigDecimal installmentAmount(final BigDecimal principal, final BigDecimal interest) {
-        return nvl(principal).add(nvl(interest));
+        return installmentAmount(principal, interest, BigDecimal.ZERO, BigDecimal.ZERO, null);
+    }
+
+    public static BigDecimal installmentAmount(final BigDecimal principal, final BigDecimal interest, final BigDecimal fees,
+            final BigDecimal tax, final String productType) {
+        BigDecimal amount = nvl(principal).add(nvl(interest));
+        if (FACTOR_RATE.equals(productType)) {
+            amount = amount.add(nvl(fees)).add(nvl(tax));
+        }
+        return amount;
     }
 
     public static BigDecimal lateFee(final BigDecimal charged, final BigDecimal waived, final BigDecimal writtenOff) {
         return nvl(charged).subtract(nvl(waived)).subtract(nvl(writtenOff)).max(BigDecimal.ZERO);
-    }
-
-    public static BigDecimal totalRepayable(final BigDecimal principal, final BigDecimal interest) {
-        return installmentAmount(principal, interest);
     }
 
     private static BigDecimal nvl(final BigDecimal value) {
