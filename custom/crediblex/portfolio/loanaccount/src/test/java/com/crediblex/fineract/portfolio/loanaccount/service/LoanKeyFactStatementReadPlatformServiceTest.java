@@ -52,8 +52,7 @@ class LoanKeyFactStatementReadPlatformServiceTest {
 
     @Test
     void rbfScheduleExcludesWaivedLpiAndKeepsPrincipalPlusInterest() throws Exception {
-        stubKfsQueries(loanRow(14677L, "[prod] RBF", null, "20000.00"),
-                scheduleRow(2, "3254.74", "265.23", "0", "0", "2.68", "2.68", "0"));
+        stubKfsQueries(loanRow(14677L, "[prod] RBF", null, "20000.00"), scheduleRow(2, "3254.74", "265.23", "0", "0", "2.68", "2.68", "0"));
 
         Map<String, Object> response = service.retrieveKeyFactStatement(14677L);
         Map<String, Object> row = schedule(response).get(0);
@@ -69,8 +68,7 @@ class LoanKeyFactStatementReadPlatformServiceTest {
 
     @Test
     void rbfUnwaivedLateFeeStaysOnTheRowAndOutOfInstallment() throws Exception {
-        stubKfsQueries(loanRow(14677L, "[prod] RBF", null, "20000.00"),
-                scheduleRow(3, "3306.13", "213.84", "0", "0", "48.24", "0", "0"));
+        stubKfsQueries(loanRow(14677L, "[prod] RBF", null, "20000.00"), scheduleRow(3, "3306.13", "213.84", "0", "0", "48.24", "0", "0"));
 
         Map<String, Object> row = schedule(service.retrieveKeyFactStatement(14677L)).get(0);
 

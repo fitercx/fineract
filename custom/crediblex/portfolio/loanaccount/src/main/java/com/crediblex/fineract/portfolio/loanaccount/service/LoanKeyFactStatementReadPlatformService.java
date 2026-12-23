@@ -184,7 +184,8 @@ public class LoanKeyFactStatementReadPlatformService {
             row.put("penaltyChargesDue", penalties);
             // Late fee excludes waived / written-off LPI (0.00 when the installment LPI is fully waived)
             row.put("lateFee", lateFee);
-            // Factor Rate / receivable LMS EMI is Principal + Interest + fee + tax. Other products stay Principal + Interest.
+            // Factor Rate / receivable LMS EMI is Principal + Interest + fee + tax. Other products stay Principal +
+            // Interest.
             row.put("totalDue", total);
             row.put("paid",
                     nvl(rs.getBigDecimal("principal_completed_derived")).add(nvl(rs.getBigDecimal("interest_completed_derived")))

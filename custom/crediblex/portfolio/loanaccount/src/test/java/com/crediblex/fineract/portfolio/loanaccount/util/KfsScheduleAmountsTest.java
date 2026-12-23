@@ -39,10 +39,10 @@ class KfsScheduleAmountsTest {
 
     @Test
     void invoiceAndPayablesInstallmentsStayPrincipalPlusInterest() {
-        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("8000.00"), new BigDecimal("355.07"), BigDecimal.ZERO, BigDecimal.ZERO,
-                "INVOICE_DISCOUNTING")).isEqualByComparingTo("8355.07");
-        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("8000.00"), new BigDecimal("355.07"), BigDecimal.ZERO, BigDecimal.ZERO,
-                "PAYABLES_FINANCE")).isEqualByComparingTo("8355.07");
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("8000.00"), new BigDecimal("355.07"), BigDecimal.ZERO,
+                BigDecimal.ZERO, "INVOICE_DISCOUNTING")).isEqualByComparingTo("8355.07");
+        assertThat(KfsScheduleAmounts.installmentAmount(new BigDecimal("8000.00"), new BigDecimal("355.07"), BigDecimal.ZERO,
+                BigDecimal.ZERO, "PAYABLES_FINANCE")).isEqualByComparingTo("8355.07");
     }
 
     @Test

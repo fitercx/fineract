@@ -21,9 +21,9 @@ package com.crediblex.fineract.portfolio.loanaccount.util;
 import java.math.BigDecimal;
 
 /**
- * KFS Section 3 amounts. RBF, Invoice Discounting, and Payables Finance instalments are Principal + Interest. Factor Rate
- * and receivable LOC instalments also include the factor-rate fee and its tax, matching LMS EMI. Late Fee excludes waived
- * and written-off LPI so waived rows print 0.00 and stay out of KFS totals.
+ * KFS Section 3 amounts. RBF, Invoice Discounting, and Payables Finance instalments are Principal + Interest. Factor
+ * Rate and receivable LOC instalments also include the factor-rate fee and its tax, matching LMS EMI. Late Fee excludes
+ * waived and written-off LPI so waived rows print 0.00 and stay out of KFS totals.
  */
 public final class KfsScheduleAmounts {
 
