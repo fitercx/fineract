@@ -731,8 +731,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
      * Second, self-balancing journal entry group for a Receivable LOC foreclosure, posted under {@code L<txn>-R}:
      * <ul>
      * <li>DR LOC Clearing (200080) / CR bank (100001): refund of invoice value not needed to settle the loan. Not
-     * posted for Receivable Non-Recourse loans: interest was never deducted upfront, so there is nothing to
-     * refund.</li>
+     * posted for full-disbursal receivable loans (Non-Recourse, Invoice Financing): interest was never deducted
+     * upfront, so there is nothing to refund.</li>
      * <li>DR Deferred Interest Income (200084) / CR Interest Receivable (100035): unearned upfront interest</li>
      * </ul>
      */
@@ -746,9 +746,9 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                 AccountingConstants.AccrualAccountsForLoan.DEFERRED_INCOME.getValue(), loanTransactionDTO.getPaymentTypeId());
         final BigDecimal unearnedInterest = locAccountingHelper.getLoanCreditBalanceForGLAccount(loanId, deferredIncomeMapping.getId());
 
-        final boolean isNonRecourse = locAccountingHelper.isNonRecourseLocLoan(loanId);
+        final boolean isFullDisbursal = locAccountingHelper.isFullDisbursalLocLoan(loanId);
         BigDecimal refundAmount = BigDecimal.ZERO;
-        if (!isNonRecourse) {
+        if (!isFullDisbursal) {
             final BigDecimal invoiceAmount = locAccountingHelper.getInvoiceAmount(loanId);
             if (invoiceAmount == null) {
                 throw new GeneralPlatformDomainRuleException("error.msg.loan.foreclosure.invoice.amount.missing",

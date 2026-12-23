@@ -19,6 +19,7 @@
 package com.crediblex.fineract.portfolio.loanaccount.domain;
 
 import com.crediblex.fineract.portfolio.loc.data.LocProductType;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -33,14 +34,14 @@ public interface LoanMonthlyAccrualJobAuditRepository extends JpaRepository<Loan
      * entries to be created and posted.
      *
      * <p>
-     * Accruals of Receivable Non-Recourse LOC loans are excluded (not posted to Odoo yet). They stay
-     * {@code postedToOdoo = false} so a future backfill can pick them up.
+     * Accruals of Odoo-excluded LOC loans ({@link LocProductType#odooExcludedTypes()}) are excluded (not posted to Odoo
+     * yet). They stay {@code postedToOdoo = false} so a future backfill can pick them up.
      * </p>
      *
      * @return List of unposted accrual audit records
      */
     default List<LoanMonthlyAccrualJobAudit> findUnpostedAccruals() {
-        return findUnpostedAccrualsExcludingLocProductType(LocProductType.RECEIVABLE_NON_RECOURSE);
+        return findUnpostedAccrualsExcludingLocProductTypes(LocProductType.odooExcludedTypes());
     }
 
     @Query("""
@@ -49,10 +50,10 @@ public interface LoanMonthlyAccrualJobAuditRepository extends JpaRepository<Loan
               AND NOT EXISTS (
                   SELECT params.id FROM LoanLineOfCreditParams params
                   WHERE params.loan.id = lmaja.loanId
-                    AND params.lineOfCredit.productType = :excludedProductType
+                    AND params.lineOfCredit.productType IN :excludedProductTypes
               )
             ORDER BY lmaja.generatedOnDate ASC
             """)
-    List<LoanMonthlyAccrualJobAudit> findUnpostedAccrualsExcludingLocProductType(
-            @Param("excludedProductType") LocProductType excludedProductType);
+    List<LoanMonthlyAccrualJobAudit> findUnpostedAccrualsExcludingLocProductTypes(
+            @Param("excludedProductTypes") Collection<LocProductType> excludedProductTypes);
 }
