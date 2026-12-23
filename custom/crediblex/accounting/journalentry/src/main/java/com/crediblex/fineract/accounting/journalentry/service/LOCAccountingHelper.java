@@ -19,7 +19,9 @@
 package com.crediblex.fineract.accounting.journalentry.service;
 
 import com.crediblex.fineract.portfolio.loanaccount.util.SavingsToSavingsTransferContext;
+import com.crediblex.fineract.portfolio.loc.data.LocProductType;
 import java.math.BigDecimal;
+import java.util.Collections;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -48,9 +50,6 @@ public class LOCAccountingHelper {
     // LOC Product External IDs
     public static final String LOC_RECEIVABLE_PRODUCT_EXTERNAL_ID = "LOC_INVOICE_DISCOUNTING";
     public static final String PAYABLE_LOC_PRODUCT_EXTERNAL_ID = "LOC_PAYABLE_FINANCING";
-
-    // m_line_of_credit.product_type value (LocProductType name) for Receivable Non-Recourse LOCs
-    public static final String RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE = "RECEIVABLE_NON_RECOURSE";
 
     // Payment Type Code Names (from m_payment_type.code_name)
     public static final String DISBURSEMENT_OF_INVOICE_CODE_NAME = "DISBURSEMENT_OF_INVOICE";
@@ -585,37 +584,61 @@ public class LOCAccountingHelper {
     }
 
     /**
-     * Check if the loan is a drawdown on a Receivable Non-Recourse LOC ({@code m_line_of_credit.product_type}). Lookup
-     * failures propagate: callers must not treat an unknown loan as recourse.
+     * Check if the loan is a drawdown on a LOC whose journal entries are not posted to Odoo
+     * ({@link LocProductType#isExcludedFromOdoo()}). Lookup failures propagate: callers must not treat an unknown loan
+     * as postable.
      *
      * @param loanId
      *            The loan ID
-     * @return true if the loan's LOC is RECEIVABLE_NON_RECOURSE
+     * @return true if the loan's LOC type is excluded from Odoo
      */
-    public boolean isNonRecourseLocLoan(Long loanId) {
+    public boolean isOdooExcludedLocLoan(Long loanId) {
+        return isLocLoanOfType(loanId, LocProductType.odooExcludedTypes());
+    }
+
+    /**
+     * Check if the loan is a drawdown on a full-disbursal receivable LOC
+     * ({@link LocProductType#isFullDisbursalReceivable()}): no interest was deducted upfront. Lookup failures
+     * propagate.
+     *
+     * @param loanId
+     *            The loan ID
+     * @return true if the loan's LOC type disburses the full funded amount
+     */
+    public boolean isFullDisbursalLocLoan(Long loanId) {
+        return isLocLoanOfType(loanId, LocProductType.fullDisbursalReceivableTypes());
+    }
+
+    private boolean isLocLoanOfType(Long loanId, List<LocProductType> productTypes) {
         if (loanId == null) {
             return false;
         }
-        String sql = """
+        final List<String> typeNames = productTypes.stream().map(LocProductType::name).toList();
+        final String sql = """
                 SELECT COUNT(*) FROM m_loan_line_of_credit_params mlcp
                 JOIN m_line_of_credit loc ON loc.id = mlcp.line_of_credit_id
-                WHERE mlcp.loan_id = ? AND loc.product_type = ?
-                """;
-        Integer count = jdbcTemplate.queryForObject(sql, Integer.class, loanId, RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE);
+                WHERE mlcp.loan_id = ? AND loc.product_type IN (%s)
+                """.formatted(String.join(", ", Collections.nCopies(typeNames.size(), "?")));
+        final Object[] args = new Object[typeNames.size() + 1];
+        args[0] = loanId;
+        for (int i = 0; i < typeNames.size(); i++) {
+            args[i + 1] = typeNames.get(i);
+        }
+        Integer count = jdbcTemplate.queryForObject(sql, Integer.class, args);
         return count != null && count > 0;
     }
 
     /**
-     * Check if the savings account belongs exclusively to Receivable Non-Recourse LOCs. Every LOC that uses it as the
-     * settlement account and every loan associated with it must be non-recourse; a loan without a LOC counts as another
-     * type. A savings account shared with other LOC types or plain loans is not treated as non-recourse. Lookup
-     * failures propagate.
+     * Check if the savings account belongs exclusively to LOCs excluded from Odoo. Every LOC that uses it as the
+     * settlement account and every loan associated with it must be of an Odoo-excluded type; a loan without a LOC
+     * counts as another type. A savings account shared with other LOC types or plain loans is posted. Lookup failures
+     * propagate.
      *
      * @param savingsAccountId
      *            The savings account ID
-     * @return true if the savings account only serves RECEIVABLE_NON_RECOURSE LOCs
+     * @return true if the savings account only serves Odoo-excluded LOCs
      */
-    public boolean isNonRecourseLocSavingsAccount(Long savingsAccountId) {
+    public boolean isOdooExcludedLocSavingsAccount(Long savingsAccountId) {
         if (savingsAccountId == null) {
             return false;
         }
@@ -629,7 +652,8 @@ public class LOCAccountingHelper {
                 WHERE paa.linked_savings_account_id = ? AND paa.loan_account_id IS NOT NULL
                 """;
         List<String> types = jdbcTemplate.queryForList(sql, String.class, savingsAccountId, savingsAccountId);
-        return !types.isEmpty() && types.stream().allMatch(RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE::equals);
+        final List<String> excludedTypeNames = LocProductType.odooExcludedTypes().stream().map(LocProductType::name).toList();
+        return !types.isEmpty() && excludedTypeNames.containsAll(types);
     }
 
     /**

@@ -386,6 +386,7 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
                 .append("coalesce(c.display_name, g.display_name) as borrowerName, ")
                 .append("case when loc.product_type = 'RECEIVABLE' then 'Invoice Discounting' ")
                 .append("when loc.product_type = 'RECEIVABLE_NON_RECOURSE' then 'Invoice Discounting (Non-Recourse)' ")
+                .append("when loc.product_type = 'RECEIVABLE_INVOICE_FINANCING' then 'Invoice Financing' ")
                 .append("when loc.product_type = 'PAYABLE' then 'Payables Finance' ")
                 .append("when l.is_factor_rate_enabled = true then 'RBF' else pl.name end as product, ")
                 .append("l.total_outstanding_derived as outstanding, l.currency_code as currencyCode, ").append("case l.loan_status_id ")
@@ -492,6 +493,7 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
                 .append("s.display_name as loanOfficerName, l.product_id as productId, ")
                 .append("case when loc.product_type = 'RECEIVABLE' then 'Invoice Discounting' ")
                 .append("when loc.product_type = 'RECEIVABLE_NON_RECOURSE' then 'Invoice Discounting (Non-Recourse)' ")
+                .append("when loc.product_type = 'RECEIVABLE_INVOICE_FINANCING' then 'Invoice Financing' ")
                 .append("when loc.product_type = 'PAYABLE' then 'Payables Finance' ")
                 .append("when l.is_factor_rate_enabled = true then 'RBF' else pl.name end as productName, ")
                 .append("llocp.invoice_no as invoiceNumber, l.currency_code as currencyCode, l.disbursedon_date as disbursementDate, ")
@@ -2419,8 +2421,7 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
         List<LineOfCreditSummary> lineOfCreditSummaries = null;
         if (loanProduct.getEnableLineOfCreditPayable() || loanProduct.getEnableLineOfCreditReceivable()) {
             lineOfCreditSummaries = this.lineOfCreditReadPlatformService.retrieveSummary(loanProduct.getCurrency().getCode(), clientId,
-                    loanProduct.getEnableLineOfCreditPayable() ? List.of(LocProductType.PAYABLE)
-                            : List.of(LocProductType.RECEIVABLE, LocProductType.RECEIVABLE_NON_RECOURSE));
+                    loanProduct.getEnableLineOfCreditPayable() ? List.of(LocProductType.PAYABLE) : LocProductType.receivableFamilyTypes());
         }
 
         ExtendedLoanAccountData loanAccountData = new ExtendedLoanAccountData();

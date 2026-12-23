@@ -482,8 +482,7 @@ public class LineOfCreditReadPlatformServiceImpl implements LineOfCreditReadPlat
             // Populate buyers vs suppliers based on product type
             if (LocProductType.PAYABLE.name().equalsIgnoreCase(productType)) {
                 builder.approvedSuppliers(buyerSupplierList);
-            } else if (LocProductType.RECEIVABLE.name().equalsIgnoreCase(productType)
-                    || LocProductType.RECEIVABLE_NON_RECOURSE.name().equalsIgnoreCase(productType)) {
+            } else if (LocProductType.receivableFamilyTypes().stream().anyMatch(type -> type.name().equalsIgnoreCase(productType))) {
                 builder.approvedBuyers(buyerSupplierList);
             }
 

@@ -73,13 +73,15 @@ public class LineOfCreditStepDef extends AbstractStepDef {
     private String currentLocType; // Track the current LOC type (receivable/payable)
 
     /**
-     * Maps the feature-file LOC type to the LocProductType id: 1=RECEIVABLE, 2=PAYABLE, 3=RECEIVABLE_NON_RECOURSE.
+     * Maps the feature-file LOC type to the LocProductType id: 1=RECEIVABLE, 2=PAYABLE, 3=RECEIVABLE_NON_RECOURSE,
+     * 4=RECEIVABLE_INVOICE_FINANCING.
      */
     private static Integer resolveLocProductType(String locType) {
         return switch (locType.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "receivable" -> 1;
             case "payable" -> 2;
             case "non-recourse", "receivable non-recourse", "receivable_non_recourse" -> 3;
+            case "invoice-financing", "invoice financing", "receivable_invoice_financing" -> 4;
             default -> throw new IllegalArgumentException("Unknown line of credit type: " + locType);
         };
     }

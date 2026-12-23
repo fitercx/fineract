@@ -42,6 +42,8 @@ import java.util.Collections;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -150,12 +152,13 @@ class LineOfCreditBalanceUpdateServiceReservationTest {
         verify(jdbcTemplate, never()).queryForObject(anyString(), eq(BigDecimal.class), any());
     }
 
-    @Test
-    @DisplayName("RECEIVABLE_NON_RECOURSE repayment releases principal without re-anchoring to total outstanding")
-    void nonRecourseRepayment_releasesPrincipal_withoutReconcile() {
-        // Given a non-recourse LOC with 81,000 (funded principal) consumed
+    @ParameterizedTest
+    @EnumSource(value = LocProductType.class, names = { "RECEIVABLE_NON_RECOURSE", "RECEIVABLE_INVOICE_FINANCING" })
+    @DisplayName("Full-disbursal receivable repayment releases principal without re-anchoring to total outstanding")
+    void fullDisbursalRepayment_releasesPrincipal_withoutReconcile(final LocProductType productType) {
+        // Given a full-disbursal receivable LOC with 81,000 (funded principal) consumed
         final LineOfCreditSummary summary = summaryWith(new BigDecimal("81000"), new BigDecimal("4919000"));
-        commonStubs(summary, LocProductType.RECEIVABLE_NON_RECOURSE);
+        commonStubs(summary, productType);
 
         // When the principal portion of a repayment (81,000) is released
         service.computeLocBalance(LOAN_ID, LOAN_ID, new BigDecimal("81000"), lineOfCredit, LocalDate.of(2026, 9, 1),
@@ -167,13 +170,14 @@ class LineOfCreditBalanceUpdateServiceReservationTest {
         verify(jdbcTemplate, never()).queryForObject(anyString(), eq(BigDecimal.class), any());
     }
 
-    @Test
-    @DisplayName("RECEIVABLE_NON_RECOURSE reconcile uses principal outstanding, not total outstanding")
-    void nonRecourseReconcile_usesPrincipalOutstanding() {
+    @ParameterizedTest
+    @EnumSource(value = LocProductType.class, names = { "RECEIVABLE_NON_RECOURSE", "RECEIVABLE_INVOICE_FINANCING" })
+    @DisplayName("Full-disbursal receivable reconcile uses principal outstanding, not total outstanding")
+    void fullDisbursalReconcile_usesPrincipalOutstanding(final LocProductType productType) {
         final LineOfCreditSummary summary = summaryWith(new BigDecimal("81000"), new BigDecimal("4919000"));
         when(lineOfCredit.getId()).thenReturn(LOC_ID);
         when(lineOfCredit.getSummary()).thenReturn(summary);
-        when(lineOfCredit.getProductType()).thenReturn(LocProductType.RECEIVABLE_NON_RECOURSE);
+        when(lineOfCredit.getProductType()).thenReturn(productType);
         when(lineOfCredit.getMaximumAmount()).thenReturn(new BigDecimal("5000000"));
         when(lineOfCredit.getEffectiveDrawableLimit()).thenReturn(new BigDecimal("5000000"));
         final ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
@@ -182,8 +186,8 @@ class LineOfCreditBalanceUpdateServiceReservationTest {
 
         service.reconcileConsumedAmountFromLoanData(lineOfCredit);
 
-        assertTrue(sqlCaptor.getValue().contains("principal_outstanding_derived"), "non-recourse must reconcile on principal");
-        assertFalse(sqlCaptor.getValue().contains("total_outstanding_derived"), "non-recourse must not count interest against the limit");
+        assertTrue(sqlCaptor.getValue().contains("principal_outstanding_derived"), "full-disbursal must reconcile on principal");
+        assertFalse(sqlCaptor.getValue().contains("total_outstanding_derived"), "full-disbursal must not count interest against the limit");
         assertEquals(0, new BigDecimal("81000").compareTo(summary.getConsumedAmount()));
     }
 }

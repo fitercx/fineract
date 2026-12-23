@@ -108,7 +108,7 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
             processLoanAccrualJournalEntries();
 
             // Step 2: Get all pending journal entries that need to be synced to Odoo
-            List<JournalEntryOdooSync> pendingEntries = excludeNonRecourseLocEntries(journalEntryOdooSyncRepository.findPendingEntries());
+            List<JournalEntryOdooSync> pendingEntries = excludeOdooExcludedLocEntries(journalEntryOdooSyncRepository.findPendingEntries());
             log.info("Found {} pending journal entries to sync to Odoo", pendingEntries.size());
 
             // Group entries by loan ID (entries without loan ID will be processed individually)
@@ -326,25 +326,24 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     }
 
     /**
-     * Receivable Non-Recourse LOC entries are not posted to Odoo yet. Tracking records are not created for them, this
-     * guards against rows created before that rule existed. They are left pending (not marked posted or failed). A loan
-     * whose LOC type cannot be checked is skipped too and retried on the next run.
+     * Entries of Odoo-excluded LOC types (Non-Recourse, Invoice Financing) are not posted to Odoo yet. Tracking records
+     * are not created for them, this guards against rows created before that rule existed. They are left pending (not
+     * marked posted or failed). A loan whose LOC type cannot be checked is skipped too and retried on the next run.
      */
-    private List<JournalEntryOdooSync> excludeNonRecourseLocEntries(List<JournalEntryOdooSync> pendingEntries) {
+    private List<JournalEntryOdooSync> excludeOdooExcludedLocEntries(List<JournalEntryOdooSync> pendingEntries) {
         Map<Long, Boolean> excludeByLoanId = new HashMap<>();
         List<JournalEntryOdooSync> filtered = pendingEntries.stream().filter(
-                entry -> entry.getLoanId() == null || !excludeByLoanId.computeIfAbsent(entry.getLoanId(), this::isNonRecourseOrUnknown))
+                entry -> entry.getLoanId() == null || !excludeByLoanId.computeIfAbsent(entry.getLoanId(), this::isOdooExcludedOrUnknown))
                 .toList();
         if (filtered.size() != pendingEntries.size()) {
-            log.info("Skipped {} pending journal entries belonging to Receivable Non-Recourse LOC loans",
-                    pendingEntries.size() - filtered.size());
+            log.info("Skipped {} pending journal entries belonging to Odoo-excluded LOC loans", pendingEntries.size() - filtered.size());
         }
         return filtered;
     }
 
-    private boolean isNonRecourseOrUnknown(Long loanId) {
+    private boolean isOdooExcludedOrUnknown(Long loanId) {
         try {
-            return locAccountingHelper.isNonRecourseLocLoan(loanId);
+            return locAccountingHelper.isOdooExcludedLocLoan(loanId);
         } catch (Exception e) {
             log.warn("Could not check LOC type for loan {}; leaving its journal entries pending", loanId, e);
             return true;

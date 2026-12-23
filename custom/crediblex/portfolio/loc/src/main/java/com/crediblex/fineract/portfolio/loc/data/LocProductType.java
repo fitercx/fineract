@@ -19,6 +19,8 @@
 package com.crediblex.fineract.portfolio.loc.data;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.util.Arrays;
+import java.util.List;
 import lombok.Getter;
 import org.apache.fineract.infrastructure.core.data.EnumOptionData;
 
@@ -27,7 +29,7 @@ import org.apache.fineract.infrastructure.core.data.EnumOptionData;
 public enum LocProductType {
 
     RECEIVABLE(1, "Receivable product type"), PAYABLE(2, "Payable product type"), RECEIVABLE_NON_RECOURSE(3,
-            "Receivable non recourse product type");
+            "Receivable non recourse product type"), RECEIVABLE_INVOICE_FINANCING(4, "Receivable invoice financing product type");
 
     private final Integer value;
     private final String description;
@@ -55,7 +57,8 @@ public enum LocProductType {
     }
 
     /**
-     * Receivable financing with short disbursal (interest deducted upfront). Does not include non-recourse.
+     * Receivable financing with short disbursal (interest deducted upfront). Does not include non-recourse or invoice
+     * financing.
      */
     public boolean isReceivable() {
         return this == RECEIVABLE;
@@ -69,14 +72,44 @@ public enum LocProductType {
         return this == RECEIVABLE_NON_RECOURSE;
     }
 
+    public boolean isReceivableInvoiceFinancing() {
+        return this == RECEIVABLE_INVOICE_FINANCING;
+    }
+
     /**
-     * Invoice / buyer / advance semantics shared by receivable and receivable non-recourse.
+     * Invoice / buyer / advance semantics shared by every receivable LOC type.
      */
     public boolean isReceivableFamily() {
-        return isReceivable() || isReceivableNonRecourse();
+        return isReceivable() || isReceivableNonRecourse() || isReceivableInvoiceFinancing();
     }
 
     public boolean isShortDisbursed() {
         return isReceivable();
+    }
+
+    /**
+     * Receivable LOC that disburses the full funded amount; interest is repaid at maturity on top of principal.
+     */
+    public boolean isFullDisbursalReceivable() {
+        return isReceivableFamily() && !isShortDisbursed();
+    }
+
+    /**
+     * Journal entries of loans on these LOC types are not posted to Odoo (yet).
+     */
+    public boolean isExcludedFromOdoo() {
+        return isReceivableNonRecourse() || isReceivableInvoiceFinancing();
+    }
+
+    public static List<LocProductType> receivableFamilyTypes() {
+        return Arrays.stream(values()).filter(LocProductType::isReceivableFamily).toList();
+    }
+
+    public static List<LocProductType> fullDisbursalReceivableTypes() {
+        return Arrays.stream(values()).filter(LocProductType::isFullDisbursalReceivable).toList();
+    }
+
+    public static List<LocProductType> odooExcludedTypes() {
+        return Arrays.stream(values()).filter(LocProductType::isExcludedFromOdoo).toList();
     }
 }
