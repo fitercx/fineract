@@ -192,7 +192,22 @@ public class CustomAccrualBasedAccountingProcessorForSavings extends AccrualBase
                 // LOC Manual withdrawal (payment type identified by code_name DISBURSEMENT_OF_INVOICE, or
                 // PAYABLES_DISBURSEMENT for LOC Payable)
                 Long linkedLoanProductId = getLinkedLoanProductId(savingsId);
-                if (linkedLoanProductId != null && locAccountingHelper.isLOCReceivableLoanProduct(linkedLoanProductId)
+                if (locAccountingHelper.isFactoringLocSavingsAccount(savingsId)
+                        && locAccountingHelper.isDisbursementOfInvoicePaymentType(paymentTypeId)) {
+                    log.info("CustomAccrualBasedAccountingProcessorForSavings: Factoring LOC manual withdrawal - DR 200043, CR Bank");
+                    GLAccount locLoanPayableAccount = locAccountingHelper.getFactoringPayableGLAccount();
+                    GLAccount bankAccount = getLinkedGLAccountForSavingsProduct(savingsProductId,
+                            AccrualAccountsForSavings.SAVINGS_REFERENCE.getValue(), paymentTypeId);
+                    if (locLoanPayableAccount != null && bankAccount != null) {
+                        this.helper.createDebitJournalEntryForSavings(office, currencyCode, locLoanPayableAccount, savingsId, transactionId,
+                                transactionDate, amount);
+                        this.helper.createCreditJournalEntryForSavings(office, currencyCode, bankAccount, savingsId, transactionId,
+                                transactionDate, amount);
+                        processedTransactionIndices.add(i);
+                    } else {
+                        log.error("Factoring GL Account 200043 or Bank Account not found, using default logic for this transaction");
+                    }
+                } else if (linkedLoanProductId != null && locAccountingHelper.isLOCReceivableLoanProduct(linkedLoanProductId)
                         && locAccountingHelper.isDisbursementOfInvoicePaymentType(paymentTypeId)) {
                     // LOC Receivable Loan Repayment withdrawal: DR 200041 (Loan Payable - Invoice Discounting), CR
                     // 100003 (Bank)

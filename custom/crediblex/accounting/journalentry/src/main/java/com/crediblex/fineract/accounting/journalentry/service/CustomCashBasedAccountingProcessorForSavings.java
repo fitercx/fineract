@@ -176,6 +176,21 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
                     continue;
                 }
 
+                if (locAccountingHelper.isFactoringLocSavingsAccount(savingsId)) {
+                    log.info("CustomCashBasedAccountingProcessorForSavings: Factoring LOC normal deposit - DR 100062, CR 200085");
+                    GLAccount debitAccount = locAccountingHelper.getLOCReceivableDebitGLAccount();
+                    GLAccount creditAccount = locAccountingHelper.getFactoringClearingGLAccount();
+                    if (debitAccount != null && creditAccount != null) {
+                        this.helper.createDebitJournalEntryForSavings(office, currencyCode, debitAccount, savingsId, transactionId,
+                                transactionDate, amount);
+                        this.helper.createCreditJournalEntryForSavings(office, currencyCode, creditAccount, savingsId, transactionId,
+                                transactionDate, amount);
+                        processedTransactionIndices.add(i);
+                    } else {
+                        log.error("Factoring GL Accounts (100062 or 200085) not found, using default logic for this transaction");
+                    }
+                    continue;
+                }
                 if (linkedLoanProductId != null && locAccountingHelper.isLOCReceivableLoanProduct(linkedLoanProductId)) {
                     // LOC Receivable Normal Deposit (Repayment): DR 100062 (Client Receivable Clearing), CR 200080
                     // (LOC - Clearing Account)
@@ -417,6 +432,11 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
                     paymentTypeId, isReversal);
         }
 
+        if (locAccountingHelper.isFactoringLocSavingsAccount(savingsId)) {
+            return handleFactoringWithdrawal(office, currencyCode, savingsProductId, savingsId, transactionId, transactionDate, amount,
+                    paymentTypeId);
+        }
+
         // LOC Receivable withdrawal handling (disbursement OR refund)
         if (linkedLoanProductId != null && locAccountingHelper.isLOCReceivableLoanProduct(linkedLoanProductId)) {
             return handleLOCReceivableWithdrawal(office, currencyCode, savingsProductId, savingsId, transactionId, transactionDate, amount,
@@ -481,6 +501,37 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
             log.info("CustomCashBasedAccountingProcessorForSavings: RBF withdrawal - DR 200040, CR Bank");
         }
 
+        return true;
+    }
+
+    private boolean handleFactoringWithdrawal(Office office, String currencyCode, Long savingsProductId, Long savingsId,
+            String transactionId, LocalDate transactionDate, BigDecimal amount, Long paymentTypeId) {
+        if (paymentTypeId != null && locAccountingHelper.isDisbursementOfInvoicePaymentType(paymentTypeId)) {
+            log.info("CustomCashBasedAccountingProcessorForSavings: Factoring LOC disbursement withdrawal - DR 200043, CR Bank");
+            GLAccount payableAccount = locAccountingHelper.getFactoringPayableGLAccount();
+            GLAccount bankAccount = getLinkedGLAccountForSavingsProduct(savingsProductId,
+                    CashAccountsForSavings.SAVINGS_REFERENCE.getValue(), paymentTypeId);
+            if (payableAccount == null || bankAccount == null) {
+                log.error("Factoring GL Account 200043 or Bank Account not found, using default logic for this transaction");
+                return false;
+            }
+            this.helper.createDebitJournalEntryForSavings(office, currencyCode, payableAccount, savingsId, transactionId, transactionDate,
+                    amount);
+            this.helper.createCreditJournalEntryForSavings(office, currencyCode, bankAccount, savingsId, transactionId, transactionDate,
+                    amount);
+        } else {
+            log.info("CustomCashBasedAccountingProcessorForSavings: Factoring LOC refund withdrawal - DR 200085, CR 100062");
+            GLAccount clearingAccount = locAccountingHelper.getFactoringClearingGLAccount();
+            GLAccount clientReceivableAccount = locAccountingHelper.getLOCReceivableDebitGLAccount();
+            if (clearingAccount == null || clientReceivableAccount == null) {
+                log.error("Factoring GL Accounts (200085 or 100062) not found, using default logic for this transaction");
+                return false;
+            }
+            this.helper.createDebitJournalEntryForSavings(office, currencyCode, clearingAccount, savingsId, transactionId, transactionDate,
+                    amount);
+            this.helper.createCreditJournalEntryForSavings(office, currencyCode, clientReceivableAccount, savingsId, transactionId,
+                    transactionDate, amount);
+        }
         return true;
     }
 

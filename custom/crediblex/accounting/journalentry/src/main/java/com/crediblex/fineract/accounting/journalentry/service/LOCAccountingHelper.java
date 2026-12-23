@@ -84,6 +84,8 @@ public class LOCAccountingHelper {
                                                                           // Financing
     public static final String FACTOR_RATE_FEE_RECEIVABLE_GL_CODE = "100064"; // Fees Receivable - POS Revenue Based
                                                                               // Financing
+    public static final String FACTORING_LOAN_RECEIVABLE_GL_CODE = "100053"; // Loan Receivables - POS Revenue Based
+                                                                             // Financing
 
     private final JdbcTemplate jdbcTemplate;
     private final GLAccountRepository glAccountRepository;
@@ -193,6 +195,26 @@ public class LOCAccountingHelper {
 
     public GLAccount getFactorRateFeeReceivableGLAccount() {
         return findGlAccount(FACTOR_RATE_FEE_RECEIVABLE_GL_CODE);
+    }
+
+    public GLAccount getFactoringLoanReceivableGLAccount() {
+        return findGlAccount(FACTORING_LOAN_RECEIVABLE_GL_CODE);
+    }
+
+    public GLAccount getFactoringPayableGLAccount() {
+        return getFactorRatePayableGLAccount();
+    }
+
+    public GLAccount getFactoringClearingGLAccount() {
+        return getFactorRateClearingGLAccount();
+    }
+
+    public GLAccount getFactoringIncomeGLAccount() {
+        return getFactorRateFeeIncomeGLAccount();
+    }
+
+    public GLAccount getFactoringFeeReceivableGLAccount() {
+        return getFactorRateFeeReceivableGLAccount();
     }
 
     private GLAccount findGlAccount(final String glCode) {
@@ -532,6 +554,14 @@ public class LOCAccountingHelper {
     }
 
     /**
+     * Factoring is the Create Line of Credit {@code loc_type} {@code RECEIVABLE_NON_RECOURSE}. It is independent of the
+     * Factor Rate product flag.
+     */
+    public boolean isFactoringLocLoan(Long loanId) {
+        return isNonRecourseLocLoan(loanId);
+    }
+
+    /**
      * Check if the loan is a drawdown on a Receivable Non-Recourse LOC ({@code m_line_of_credit.product_type}). Lookup
      * failures propagate: callers must not treat an unknown loan as recourse.
      *
@@ -550,6 +580,10 @@ public class LOCAccountingHelper {
                 """;
         Integer count = jdbcTemplate.queryForObject(sql, Integer.class, loanId, RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE);
         return count != null && count > 0;
+    }
+
+    public boolean isFactoringLocSavingsAccount(Long savingsAccountId) {
+        return isNonRecourseLocSavingsAccount(savingsAccountId);
     }
 
     /**

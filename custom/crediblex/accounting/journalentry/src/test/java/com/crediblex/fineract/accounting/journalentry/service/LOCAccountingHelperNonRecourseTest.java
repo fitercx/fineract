@@ -54,6 +54,7 @@ class LOCAccountingHelperNonRecourseTest {
         when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE))).thenReturn(1);
 
         assertTrue(locAccountingHelper.isNonRecourseLocLoan(42L));
+        assertTrue(locAccountingHelper.isFactoringLocLoan(42L));
     }
 
     @Test
