@@ -13,6 +13,7 @@ import com.crediblex.fineract.portfolio.loanaccount.service.CredXLoanChargeWrite
 import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedRepaymentValidator;
 import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedSettlementLpiPolicy;
 import com.crediblex.fineract.portfolio.loanaccount.util.CrossEmiOverdueRepayment;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyFullSettlementAsForeclosure;
 import com.crediblex.fineract.portfolio.loanaccount.util.ForeclosureTransactionBreakdown;
 import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
@@ -20,6 +21,8 @@ import com.crediblex.fineract.portfolio.loanaccount.util.PartialBackdatedLpiRepl
 import com.crediblex.fineract.portfolio.loanaccount.util.SavingsToSavingsTransferContext;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsAssociatedLoanService;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsTransactionSubTypeService;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -50,6 +53,7 @@ import org.apache.fineract.portfolio.account.domain.AccountTransferType;
 import org.apache.fineract.portfolio.account.exception.DifferentCurrenciesException;
 import org.apache.fineract.portfolio.account.service.AccountTransfersWritePlatformServiceImpl;
 import org.apache.fineract.portfolio.loanaccount.data.HolidayDetailDTO;
+import org.apache.fineract.portfolio.loanaccount.data.LoanTransactionData;
 import org.apache.fineract.portfolio.loanaccount.data.ScheduleGeneratorDTO;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanAccountDomainService;
@@ -61,6 +65,7 @@ import org.apache.fineract.portfolio.loanaccount.service.LoanAssembler;
 import org.apache.fineract.portfolio.loanaccount.service.LoanDownPaymentHandlerService;
 import org.apache.fineract.portfolio.loanaccount.service.LoanReadPlatformService;
 import org.apache.fineract.portfolio.loanaccount.service.LoanUtilService;
+import org.apache.fineract.portfolio.loanaccount.service.LoanWritePlatformService;
 import org.apache.fineract.portfolio.paymentdetail.domain.PaymentDetail;
 import org.apache.fineract.portfolio.savings.SavingsTransactionBooleanValues;
 import org.apache.fineract.portfolio.savings.domain.GSIMRepositoy;
@@ -70,6 +75,7 @@ import org.apache.fineract.portfolio.savings.domain.SavingsAccountAssembler;
 import org.apache.fineract.portfolio.savings.domain.SavingsAccountTransaction;
 import org.apache.fineract.portfolio.savings.service.SavingsAccountDomainService;
 import org.apache.fineract.portfolio.savings.service.SavingsAccountWritePlatformService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
@@ -87,6 +93,9 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
     private final CredXSavingsTransactionSubTypeService transactionSubTypeService;
     private final CredXSavingsAssociatedLoanService associatedLoanService;
     private final CredXLoanChargeWritePlatformService credXLoanChargeWritePlatformService;
+    @Autowired
+    @Lazy
+    private LoanWritePlatformService loanWritePlatformService;
 
     public CustomAccountTransfersWritePlatformServiceImpl(AccountTransfersDataValidator accountTransfersDataValidator,
             AccountTransferAssembler accountTransferAssembler, AccountTransferRepository accountTransferRepository,
@@ -135,6 +144,53 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
         if (transactionDate != null && transactionDate.isBefore(businessDate)) {
             BackdatedRepaymentValidator.validateBackdatedRepaymentAllowed(loan, transactionDate);
         }
+    }
+
+    /**
+     * LMS-136: Transfer from Savings that would fully settle the loan before the last installment due date follows
+     * foreclosure. Foreclosure withdraws the foreclosure quote from linked savings, so this intercept runs before the
+     * regular repayment withdrawal.
+     */
+    private CommandProcessingResult forecloseIfEarlyFullSettlementTransfer(final JsonCommand command, final Loan loan, final Long loanId,
+            final LocalDate transactionDate, final BigDecimal transactionAmount) {
+        if (this.loanWritePlatformService == null
+                || !EarlyFullSettlementAsForeclosure.isBeforeContractualCloseDate(loan, transactionDate)) {
+            return null;
+        }
+        final LoanTransactionData quote;
+        try {
+            quote = this.loanReadPlatformService.retrieveLoanForeclosureTemplate(loanId, transactionDate);
+        } catch (final RuntimeException ex) {
+            log.info("Early full settlement transfer stays a repayment for loan {} on {}: {}", loanId, transactionDate, ex.getMessage());
+            return null;
+        }
+        if (quote == null || quote.getAmount() == null) {
+            return null;
+        }
+        if (!EarlyFullSettlementAsForeclosure.amountAttemptsEarlyFullSettlement(loan, transactionAmount, quote.getAmount())) {
+            return null;
+        }
+        if (!EarlyFullSettlementAsForeclosure.amountCoversForeclosureQuote(transactionAmount, quote.getAmount())) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.early.full.settlement.requires.foreclosure.amount",
+                    "Paying off this loan before the last installment due date is an early settlement. The foreclosure amount is "
+                            + quote.getAmount() + ". Partial payments and the current EMI keep contractual interest.",
+                    quote.getAmount(), transactionAmount);
+        }
+        final JsonObject json = new JsonObject();
+        json.addProperty("dateFormat", command.dateFormat());
+        json.addProperty("locale", command.locale());
+        json.addProperty("transactionDate", command.stringValueOfParameterNamed(transferDateParamName));
+        if (command.hasParameter("transferDescription")) {
+            json.addProperty("note", command.stringValueOfParameterNamed("transferDescription"));
+        }
+        json.addProperty("isForcedClosure", false);
+        json.addProperty("isRestructured", false);
+        final String payload = json.toString();
+        final JsonCommand foreclosureCommand = JsonCommand.fromExistingCommand(command, JsonParser.parseString(payload),
+                command.getClientId());
+        log.info("Routing early full settlement transfer on loan {} as of {} to foreclosure for {}", loanId, transactionDate,
+                quote.getAmount());
+        return this.loanWritePlatformService.forecloseLoan(loanId, foreclosureCommand);
     }
 
     private static boolean keepsLaterLpi(final Loan loan, final LocalDate settlementDate, final BigDecimal transactionAmount) {
@@ -221,14 +277,19 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
             final SavingsAccount fromSavingsAccount = this.savingsAccountAssembler.assembleFrom(fromSavingsAccountId,
                     backdatedTxnsAllowedTill);
 
+            final Long toLoanAccountId = command.longValueOfParameterNamed(toAccountIdParamName);
+            Loan toLoanAccount = this.loanAccountAssembler.assembleFrom(toLoanAccountId);
+            final CommandProcessingResult earlyForeclosure = forecloseIfEarlyFullSettlementTransfer(command, toLoanAccount, toLoanAccountId,
+                    transactionDate, transactionAmount);
+            if (earlyForeclosure != null) {
+                return earlyForeclosure;
+            }
+
             final SavingsTransactionBooleanValues transactionBooleanValues = new SavingsTransactionBooleanValues(isAccountTransfer,
                     isRegularTransaction, fromSavingsAccount.isWithdrawalFeeApplicableForTransfer(), isInterestTransfer, isWithdrawBalance);
             final SavingsAccountTransaction withdrawal = this.savingsAccountDomainService.handleWithdrawal(fromSavingsAccount, fmt,
                     transactionDate, transactionAmount, paymentDetail, transactionBooleanValues, backdatedTxnsAllowedTill);
             this.transactionSubTypeService.markEmiTransfer(withdrawal.getId());
-
-            final Long toLoanAccountId = command.longValueOfParameterNamed(toAccountIdParamName);
-            Loan toLoanAccount = this.loanAccountAssembler.assembleFrom(toLoanAccountId);
 
             final Boolean isHolidayValidationDone = false;
             final HolidayDetailDTO holidayDetailDto = null;
