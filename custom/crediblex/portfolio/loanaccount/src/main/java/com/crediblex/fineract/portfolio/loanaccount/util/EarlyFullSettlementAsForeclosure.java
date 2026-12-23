@@ -83,8 +83,7 @@ public final class EarlyFullSettlementAsForeclosure {
      * foreclosure quote. A current EMI on a multi-installment loan is smaller than remaining principal and stays a
      * regular repayment.
      */
-    public static boolean amountAttemptsEarlyFullSettlement(final Loan loan, final BigDecimal amount,
-            final BigDecimal foreclosureAmount) {
+    public static boolean amountAttemptsEarlyFullSettlement(final Loan loan, final BigDecimal amount, final BigDecimal foreclosureAmount) {
         if (amount == null || amount.signum() <= 0) {
             return false;
         }

@@ -36,10 +36,8 @@ class EarlyFullSettlementAsForeclosureTest {
                 new BigDecimal("12120.00")));
         assertTrue(EarlyFullSettlementAsForeclosure.amountAttemptsEarlyFullSettlement(loan, new BigDecimal("12180.00"),
                 new BigDecimal("12120.00")));
-        assertTrue(EarlyFullSettlementAsForeclosure.amountCoversForeclosureQuote(new BigDecimal("12120.00"),
-                new BigDecimal("12120.00")));
-        assertFalse(EarlyFullSettlementAsForeclosure.amountCoversForeclosureQuote(new BigDecimal("12000.00"),
-                new BigDecimal("12120.00")));
+        assertTrue(EarlyFullSettlementAsForeclosure.amountCoversForeclosureQuote(new BigDecimal("12120.00"), new BigDecimal("12120.00")));
+        assertFalse(EarlyFullSettlementAsForeclosure.amountCoversForeclosureQuote(new BigDecimal("12000.00"), new BigDecimal("12120.00")));
     }
 
     private static Loan loanWithSchedule(final LocalDate dueDate, final LocalDate maturityDate, final BigDecimal principal) {

@@ -15,14 +15,14 @@ import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedSettlementLpiP
 import com.crediblex.fineract.portfolio.loanaccount.util.CrossEmiOverdueRepayment;
 import com.crediblex.fineract.portfolio.loanaccount.util.EarlyFullSettlementAsForeclosure;
 import com.crediblex.fineract.portfolio.loanaccount.util.ForeclosureTransactionBreakdown;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.PartialBackdatedLpiReplay;
 import com.crediblex.fineract.portfolio.loanaccount.util.SavingsToSavingsTransferContext;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsAssociatedLoanService;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsTransactionSubTypeService;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -53,6 +53,7 @@ import org.apache.fineract.portfolio.account.domain.AccountTransferType;
 import org.apache.fineract.portfolio.account.exception.DifferentCurrenciesException;
 import org.apache.fineract.portfolio.account.service.AccountTransfersWritePlatformServiceImpl;
 import org.apache.fineract.portfolio.loanaccount.data.HolidayDetailDTO;
+import org.apache.fineract.portfolio.loanaccount.data.LoanTransactionData;
 import org.apache.fineract.portfolio.loanaccount.data.ScheduleGeneratorDTO;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanAccountDomainService;
@@ -60,7 +61,6 @@ import org.apache.fineract.portfolio.loanaccount.domain.LoanLifecycleStateMachin
 import org.apache.fineract.portfolio.loanaccount.domain.LoanSubStatus;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransaction;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionType;
-import org.apache.fineract.portfolio.loanaccount.data.LoanTransactionData;
 import org.apache.fineract.portfolio.loanaccount.service.LoanAssembler;
 import org.apache.fineract.portfolio.loanaccount.service.LoanDownPaymentHandlerService;
 import org.apache.fineract.portfolio.loanaccount.service.LoanReadPlatformService;
@@ -279,8 +279,8 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
 
             final Long toLoanAccountId = command.longValueOfParameterNamed(toAccountIdParamName);
             Loan toLoanAccount = this.loanAccountAssembler.assembleFrom(toLoanAccountId);
-            final CommandProcessingResult earlyForeclosure = forecloseIfEarlyFullSettlementTransfer(command, toLoanAccount,
-                    toLoanAccountId, transactionDate, transactionAmount);
+            final CommandProcessingResult earlyForeclosure = forecloseIfEarlyFullSettlementTransfer(command, toLoanAccount, toLoanAccountId,
+                    transactionDate, transactionAmount);
             if (earlyForeclosure != null) {
                 return earlyForeclosure;
             }
