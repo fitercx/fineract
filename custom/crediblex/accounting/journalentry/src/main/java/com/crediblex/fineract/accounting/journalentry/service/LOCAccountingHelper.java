@@ -84,6 +84,16 @@ public class LOCAccountingHelper {
                                                                           // Financing
     public static final String FACTOR_RATE_FEE_RECEIVABLE_GL_CODE = "100064"; // Fees Receivable - POS Revenue Based
                                                                               // Financing
+    public static final String FACTORING_LOAN_RECEIVABLE_GL_CODE = "100022"; // Loan Receivables - Factoring
+    public static final String FACTORING_PAYABLE_GL_CODE = "200044"; // Loan Payable - Factoring
+    public static final String FACTORING_INTEREST_RECEIVABLE_GL_CODE = "100023"; // Interest Receivable - Factoring
+    public static final String FACTORING_INTEREST_INCOME_GL_CODE = "100024"; // Interest Income - Factoring
+    public static final String FACTORING_CLEARING_GL_CODE = "200080"; // LOC - Clearing Account
+    public static final String FACTORING_CASH_MARGIN_BANK_GL_CODE = "100004"; // Credible X Limited Expense A/C
+    public static final String FACTORING_CASH_MARGIN_GL_CODE = "210005"; // Cash Margin - Factoring
+    public static final String FACTORING_DISBURSEMENT_BANK_GL_CODE = "100003"; // Credible X Limited LOAN DISB. A/C
+    public static final String FACTORING_REPAYMENT_BANK_GL_CODE = "100001"; // Credible X Limited AED - Loan Receivable
+                                                                            // Account - OIC
 
     private final JdbcTemplate jdbcTemplate;
     private final GLAccountRepository glAccountRepository;
@@ -193,6 +203,127 @@ public class LOCAccountingHelper {
 
     public GLAccount getFactorRateFeeReceivableGLAccount() {
         return findGlAccount(FACTOR_RATE_FEE_RECEIVABLE_GL_CODE);
+    }
+
+    public GLAccount getFactoringLoanReceivableGLAccount() {
+        return findGlAccount(FACTORING_LOAN_RECEIVABLE_GL_CODE);
+    }
+
+    public GLAccount getFactoringPayableGLAccount() {
+        return findGlAccount(FACTORING_PAYABLE_GL_CODE);
+    }
+
+    public GLAccount getFactoringClearingGLAccount() {
+        return findGlAccount(FACTORING_CLEARING_GL_CODE);
+    }
+
+    public GLAccount getFactoringInterestReceivableGLAccount() {
+        return findGlAccount(FACTORING_INTEREST_RECEIVABLE_GL_CODE);
+    }
+
+    public GLAccount getFactoringInterestIncomeGLAccount() {
+        return findGlAccount(FACTORING_INTEREST_INCOME_GL_CODE);
+    }
+
+    public GLAccount getFactoringCashMarginBankGLAccount() {
+        return findGlAccount(FACTORING_CASH_MARGIN_BANK_GL_CODE);
+    }
+
+    public GLAccount getFactoringCashMarginGLAccount() {
+        return findGlAccount(FACTORING_CASH_MARGIN_GL_CODE);
+    }
+
+    public GLAccount getFactoringDisbursementBankGLAccount() {
+        return findGlAccount(FACTORING_DISBURSEMENT_BANK_GL_CODE);
+    }
+
+    public GLAccount getFactoringRepaymentBankGLAccount() {
+        return findGlAccount(FACTORING_REPAYMENT_BANK_GL_CODE);
+    }
+
+    /**
+     * True when this Factoring repayment has already settled the loan. Journal posting runs after the loan row is
+     * saved, so status and outstanding reflect the repayment.
+     */
+    public boolean isFactoringLoanFullySettled(final Long loanId) {
+        if (loanId == null || !isFactoringLocLoan(loanId)) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(jdbcTemplate
+                    .query("SELECT loan_status_id, COALESCE(total_outstanding_derived, 0) AS outstanding FROM m_loan WHERE id = ?", rs -> {
+                        if (!rs.next()) {
+                            return false;
+                        }
+                        final int status = rs.getInt("loan_status_id");
+                        final BigDecimal outstanding = rs.getBigDecimal("outstanding");
+                        return status == 600 || status == 700 || outstanding.compareTo(BigDecimal.ZERO) <= 0;
+                    }, loanId));
+        } catch (Exception e) {
+            log.error("LOCAccountingHelper: Error checking Factoring settlement for loan {}: {}", loanId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Cash margin stays on the LOC until the last active Factoring drawdown is settled.
+     */
+    public boolean hasOtherActiveFactoringLoansOnSameLoc(final Long loanId) {
+        if (loanId == null) {
+            return false;
+        }
+        try {
+            final Integer count = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM m_loan_line_of_credit_params current_loan
+                    JOIN m_loan_line_of_credit_params other_loan ON other_loan.line_of_credit_id = current_loan.line_of_credit_id
+                    JOIN m_loan l ON l.id = other_loan.loan_id
+                    JOIN m_line_of_credit loc ON loc.id = current_loan.line_of_credit_id
+                    WHERE current_loan.loan_id = ? AND other_loan.loan_id <> ? AND loc.product_type = ?
+                      AND l.loan_status_id = 300
+                    """, Integer.class, loanId, loanId, RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE);
+            return count != null && count > 0;
+        } catch (Exception e) {
+            log.error("LOCAccountingHelper: Error checking other Factoring loans for loan {}: {}", loanId, e.getMessage());
+            return true;
+        }
+    }
+
+    /**
+     * Unreleased Cash Margin - Factoring ({@code 210005}) for the loan's LOC settlement savings and sibling drawdowns.
+     */
+    public BigDecimal getOutstandingFactoringCashMarginForLoan(final Long loanId) {
+        if (loanId == null || !isFactoringLocLoan(loanId)) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            final BigDecimal balance = jdbcTemplate.queryForObject("""
+                    SELECT COALESCE(SUM(CASE WHEN je.type_enum = ? THEN je.amount ELSE -je.amount END), 0)
+                    FROM acc_gl_journal_entry je
+                    JOIN acc_gl_account ga ON ga.id = je.account_id
+                    WHERE ga.gl_code = ?
+                      AND (
+                        je.savings_transaction_id IN (
+                          SELECT st.id FROM m_savings_account_transaction st
+                          JOIN m_line_of_credit loc ON loc.settlement_savings_account_id = st.savings_account_id
+                          JOIN m_loan_line_of_credit_params mlcp ON mlcp.line_of_credit_id = loc.id
+                          WHERE mlcp.loan_id = ?
+                        )
+                        OR je.loan_transaction_id IN (
+                          SELECT lt.id FROM m_loan_transaction lt
+                          JOIN m_loan_line_of_credit_params sibling ON sibling.loan_id = lt.loan_id
+                          JOIN m_loan_line_of_credit_params current_loan ON current_loan.line_of_credit_id = sibling.line_of_credit_id
+                          WHERE current_loan.loan_id = ?
+                        )
+                      )
+                    """, BigDecimal.class, JournalEntryType.CREDIT.getValue(), FACTORING_CASH_MARGIN_GL_CODE, loanId, loanId);
+            if (balance == null || balance.compareTo(BigDecimal.ZERO) <= 0) {
+                return BigDecimal.ZERO;
+            }
+            return balance;
+        } catch (Exception e) {
+            log.error("LOCAccountingHelper: Error reading Factoring cash margin for loan {}: {}", loanId, e.getMessage());
+            return BigDecimal.ZERO;
+        }
     }
 
     private GLAccount findGlAccount(final String glCode) {
@@ -532,6 +663,14 @@ public class LOCAccountingHelper {
     }
 
     /**
+     * Factoring is the Create Line of Credit {@code loc_type} {@code RECEIVABLE_NON_RECOURSE}. It is independent of the
+     * Factor Rate product flag.
+     */
+    public boolean isFactoringLocLoan(Long loanId) {
+        return isNonRecourseLocLoan(loanId);
+    }
+
+    /**
      * Check if the loan is a drawdown on a Receivable Non-Recourse LOC ({@code m_line_of_credit.product_type}). Lookup
      * failures propagate: callers must not treat an unknown loan as recourse.
      *
@@ -550,6 +689,10 @@ public class LOCAccountingHelper {
                 """;
         Integer count = jdbcTemplate.queryForObject(sql, Integer.class, loanId, RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE);
         return count != null && count > 0;
+    }
+
+    public boolean isFactoringLocSavingsAccount(Long savingsAccountId) {
+        return isNonRecourseLocSavingsAccount(savingsAccountId);
     }
 
     /**

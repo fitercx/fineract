@@ -162,9 +162,8 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
         final Long paymentTypeId = loanTransactionDTO.getPaymentTypeId();
 
         if (MathUtil.isGreaterThanZero(principalPortion)) {
-            this.helper.createDebitJournalEntryForLoan(office, currencyCode,
-                    AccountingConstants.CashAccountsForLoan.LOAN_PORTFOLIO.getValue(), loanProductId, paymentTypeId, loanId, transactionId,
-                    transactionDate, principalPortion);
+            debitLoanPortfolio(loanDTO, office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
+                    principalPortion);
         }
 
         if (MathUtil.isGreaterThanZero(overpaymentPortion)) {
@@ -199,6 +198,8 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
                             loanDTO.getNetDisbursalAmount(), rbfGLAccount);
                     log.info("CustomCashBasedAccountingProcessorForLoan: Journal entry created with GL 200040 for RBF disbursement");
                 }
+            } else if (locAccountingHelper.isFactoringLocLoan(loanId)) {
+                creditFactoringPayable(loanDTO, office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate);
             } else if (locAccountingHelper.isLOCReceivableLoanProduct(loanProductId)) {
                 log.info("CustomCashBasedAccountingProcessorForLoan: Receivable LOC product detected - Using GL 200041 for loan product {}",
                         loanProductId);
@@ -271,8 +272,8 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
 
         if (principalAmount != null && principalAmount.compareTo(BigDecimal.ZERO) > 0) {
             totalDebitAmount = totalDebitAmount.add(principalAmount);
-            this.helper.createCreditJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.LOAN_PORTFOLIO,
-                    loanProductId, paymentTypeId, loanId, transactionId, transactionDate, principalAmount);
+            creditLoanPortfolio(loanDTO, office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
+                    principalAmount);
             if (loanTransactionDTO.getTransactionType().isGoodwillCredit()) {
                 populateDebitAccountEntry(loanProductId, principalAmount,
                         AccountingConstants.CashAccountsForLoan.GOODWILL_CREDIT.getValue(), debitAccountMapForGoodwillCredit,
@@ -282,8 +283,8 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
 
         if (interestAmount != null && interestAmount.compareTo(BigDecimal.ZERO) > 0) {
             totalDebitAmount = totalDebitAmount.add(interestAmount);
-            this.helper.createCreditJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.INTEREST_ON_LOANS,
-                    loanProductId, paymentTypeId, loanId, transactionId, transactionDate, interestAmount);
+            creditInterestIncome(loanDTO, office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
+                    interestAmount);
             if (loanTransactionDTO.getTransactionType().isGoodwillCredit()) {
                 populateDebitAccountEntry(loanProductId, interestAmount,
                         AccountingConstants.CashAccountsForLoan.INCOME_FROM_GOODWILL_CREDIT_INTEREST.getValue(),
@@ -418,6 +419,9 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
                         AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
                         transactionId, transactionDate, totalDebitAmount);
             }
+        } else if (locAccountingHelper.isFactoringLocLoan(loanId)) {
+            debitFactoringClearing(office, currencyCode, loanProductId, paymentTypeId, loanId, transactionId, transactionDate,
+                    totalDebitAmount);
         } else if (loanTransactionDTO.isAccountTransfer()) {
             // For account transfers (repayment from savings to loan):
             // - RBF products: Use GL 210003 (Working Capital Loan)
@@ -588,6 +592,98 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
             if (vat != null) {
                 this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
                 this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
+            }
+        }
+    }
+
+    private void debitLoanPortfolio(final CustomLoanDTO loanDTO, final Office office, final String currencyCode, final Long loanProductId,
+            final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
+            final BigDecimal amount) {
+        if (locAccountingHelper.isFactoringLocLoan(loanId)) {
+            final GLAccount factoringReceivable = locAccountingHelper.getFactoringLoanReceivableGLAccount();
+            if (factoringReceivable != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
+                        factoringReceivable);
+                return;
+            }
+        }
+        this.helper.createDebitJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.LOAN_PORTFOLIO.getValue(),
+                loanProductId, paymentTypeId, loanId, transactionId, transactionDate, amount);
+    }
+
+    private void creditLoanPortfolio(final LoanDTO loanDTO, final Office office, final String currencyCode, final Long loanProductId,
+            final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
+            final BigDecimal amount) {
+        if (locAccountingHelper.isFactoringLocLoan(loanId)) {
+            final GLAccount factoringReceivable = locAccountingHelper.getFactoringLoanReceivableGLAccount();
+            if (factoringReceivable != null) {
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
+                        factoringReceivable);
+                return;
+            }
+        }
+        this.helper.createCreditJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.LOAN_PORTFOLIO,
+                loanProductId, paymentTypeId, loanId, transactionId, transactionDate, amount);
+    }
+
+    private void creditInterestIncome(final LoanDTO loanDTO, final Office office, final String currencyCode, final Long loanProductId,
+            final Long paymentTypeId, final Long loanId, final String transactionId, final LocalDate transactionDate,
+            final BigDecimal amount) {
+        if (locAccountingHelper.isFactoringLocLoan(loanId)) {
+            final GLAccount factoringIncome = locAccountingHelper.getFactoringInterestIncomeGLAccount();
+            if (factoringIncome != null) {
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, amount,
+                        factoringIncome);
+                return;
+            }
+        }
+        this.helper.createCreditJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.INTEREST_ON_LOANS,
+                loanProductId, paymentTypeId, loanId, transactionId, transactionDate, amount);
+    }
+
+    private void creditFactoringPayable(final CustomLoanDTO loanDTO, final Office office, final String currencyCode,
+            final Long loanProductId, final Long paymentTypeId, final Long loanId, final String transactionId,
+            final LocalDate transactionDate) {
+        final GLAccount payable = locAccountingHelper.getFactoringPayableGLAccount();
+        if (payable != null) {
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate,
+                    loanDTO.getNetDisbursalAmount(), payable);
+        } else {
+            this.helper.createCreditJournalEntryForLoan(office, currencyCode,
+                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, loanDTO.getNetDisbursalAmount());
+        }
+    }
+
+    private void debitFactoringClearing(final Office office, final String currencyCode, final Long loanProductId, final Long paymentTypeId,
+            final Long loanId, final String transactionId, final LocalDate transactionDate, final BigDecimal amount) {
+        BigDecimal cashMarginAmount = BigDecimal.ZERO;
+        if (locAccountingHelper.isFactoringLoanFullySettled(loanId) && !locAccountingHelper.hasOtherActiveFactoringLoansOnSameLoc(loanId)) {
+            cashMarginAmount = locAccountingHelper.getOutstandingFactoringCashMarginForLoan(loanId);
+            if (cashMarginAmount.compareTo(amount) > 0) {
+                cashMarginAmount = amount;
+            }
+        }
+        final BigDecimal clearingAmount = amount.subtract(cashMarginAmount);
+        final GLAccount clearing = locAccountingHelper.getFactoringClearingGLAccount();
+        if (clearing != null) {
+            if (clearingAmount.compareTo(BigDecimal.ZERO) > 0) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, clearingAmount,
+                        clearing);
+            }
+        } else {
+            this.helper.createDebitJournalEntryForLoan(office, currencyCode,
+                    AccountingConstants.FinancialActivity.LIABILITY_TRANSFER.getValue(), loanProductId, paymentTypeId, loanId,
+                    transactionId, transactionDate, clearingAmount.compareTo(BigDecimal.ZERO) > 0 ? clearingAmount : amount);
+        }
+        if (cashMarginAmount.compareTo(BigDecimal.ZERO) > 0) {
+            final GLAccount cashMargin = locAccountingHelper.getFactoringCashMarginGLAccount();
+            if (cashMargin != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, cashMarginAmount,
+                        cashMargin);
+            } else if (clearing != null) {
+                this.helper.createDebitJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, cashMarginAmount,
+                        clearing);
             }
         }
     }

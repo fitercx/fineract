@@ -18,6 +18,7 @@
  */
 package com.crediblex.fineract.accounting.journalentry.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,6 +30,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.math.BigDecimal;
 import java.util.List;
 import org.apache.fineract.accounting.glaccount.domain.GLAccountRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +56,7 @@ class LOCAccountingHelperNonRecourseTest {
         when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE))).thenReturn(1);
 
         assertTrue(locAccountingHelper.isNonRecourseLocLoan(42L));
+        assertTrue(locAccountingHelper.isFactoringLocLoan(42L));
     }
 
     @Test
@@ -113,6 +116,44 @@ class LOCAccountingHelperNonRecourseTest {
         stubSavingsAccountTypes(List.of());
 
         assertFalse(locAccountingHelper.isNonRecourseLocSavingsAccount(7L));
+    }
+
+    @Test
+    void factoringGlLookupsUseFactoringSheetCodes() {
+        GLAccountRepository repository = mock(GLAccountRepository.class);
+        LOCAccountingHelper helper = new LOCAccountingHelper(jdbcTemplate, repository);
+
+        helper.getFactoringLoanReceivableGLAccount();
+        helper.getFactoringPayableGLAccount();
+        helper.getFactoringInterestReceivableGLAccount();
+        helper.getFactoringInterestIncomeGLAccount();
+        helper.getFactoringClearingGLAccount();
+        helper.getFactoringCashMarginBankGLAccount();
+        helper.getFactoringCashMarginGLAccount();
+        helper.getFactoringDisbursementBankGLAccount();
+        helper.getFactoringRepaymentBankGLAccount();
+        helper.getFactorRatePayableGLAccount();
+        helper.getFactorRateClearingGLAccount();
+
+        verify(repository).findOneByGlCode("100022");
+        verify(repository).findOneByGlCode("200044");
+        verify(repository).findOneByGlCode("100023");
+        verify(repository).findOneByGlCode("100024");
+        verify(repository).findOneByGlCode("200080");
+        verify(repository).findOneByGlCode("100004");
+        verify(repository).findOneByGlCode("210005");
+        verify(repository).findOneByGlCode("100003");
+        verify(repository).findOneByGlCode("100001");
+        verify(repository).findOneByGlCode("200043");
+        verify(repository).findOneByGlCode("200085");
+    }
+
+    @Test
+    void cashMarginLookupIsSkippedForNonFactoringLoan() {
+        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE))).thenReturn(0);
+
+        assertEquals(BigDecimal.ZERO, locAccountingHelper.getOutstandingFactoringCashMarginForLoan(42L));
+        assertFalse(locAccountingHelper.isFactoringLoanFullySettled(42L));
     }
 
     @Test
