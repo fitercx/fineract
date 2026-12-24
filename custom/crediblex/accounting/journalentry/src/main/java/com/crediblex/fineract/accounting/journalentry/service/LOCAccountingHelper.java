@@ -41,6 +41,7 @@ public class LOCAccountingHelper {
     // LOC Product Short Names
     public static final String LOC_ACTIVATION_PRODUCT_SHORT_NAME = "LAA";
     public static final String RBF_PRODUCT_SHORT_NAME = "RBF";
+    public static final String CASH_MARGIN_PRODUCT_SHORT_NAME = "CMSA";
 
     // LOC Product External IDs
     public static final String LOC_RECEIVABLE_PRODUCT_EXTERNAL_ID = "LOC_INVOICE_DISCOUNTING";
@@ -289,7 +290,8 @@ public class LOCAccountingHelper {
     }
 
     /**
-     * Unreleased Cash Margin - Factoring ({@code 210005}) for the loan's LOC settlement savings and sibling drawdowns.
+     * Unreleased Cash Margin - Factoring ({@code 210005}) for the loan's LOC settlement savings, sibling drawdowns, and
+     * the client's Cash Margin savings account. Cash margin is deposited on CMSA, not on the LAA settlement account.
      */
     public BigDecimal getOutstandingFactoringCashMarginForLoan(final Long loanId) {
         if (loanId == null || !isFactoringLocLoan(loanId)) {
@@ -308,6 +310,13 @@ public class LOCAccountingHelper {
                           JOIN m_loan_line_of_credit_params mlcp ON mlcp.line_of_credit_id = loc.id
                           WHERE mlcp.loan_id = ?
                         )
+                        OR je.savings_transaction_id IN (
+                          SELECT st.id FROM m_savings_account_transaction st
+                          JOIN m_savings_account sa ON sa.id = st.savings_account_id
+                          JOIN m_savings_product sp ON sp.id = sa.product_id
+                          JOIN m_loan l ON l.client_id = sa.client_id
+                          WHERE l.id = ? AND sp.short_name = ?
+                        )
                         OR je.loan_transaction_id IN (
                           SELECT lt.id FROM m_loan_transaction lt
                           JOIN m_loan_line_of_credit_params sibling ON sibling.loan_id = lt.loan_id
@@ -315,7 +324,8 @@ public class LOCAccountingHelper {
                           WHERE current_loan.loan_id = ?
                         )
                       )
-                    """, BigDecimal.class, JournalEntryType.CREDIT.getValue(), FACTORING_CASH_MARGIN_GL_CODE, loanId, loanId);
+                    """, BigDecimal.class, JournalEntryType.CREDIT.getValue(), FACTORING_CASH_MARGIN_GL_CODE, loanId, loanId,
+                    CASH_MARGIN_PRODUCT_SHORT_NAME, loanId);
             if (balance == null || balance.compareTo(BigDecimal.ZERO) <= 0) {
                 return BigDecimal.ZERO;
             }
@@ -720,6 +730,36 @@ public class LOCAccountingHelper {
                 """;
         List<String> types = jdbcTemplate.queryForList(sql, String.class, savingsAccountId, savingsAccountId);
         return !types.isEmpty() && types.stream().allMatch(RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE::equals);
+    }
+
+    /**
+     * Cash Margin savings (CMSA) belongs to the client, not to one LOC settlement account. Use Factoring cash-margin
+     * GLs only when every LOC on that client is Factoring. A mixed client keeps the existing CMSA mapping.
+     */
+    public boolean isFactoringOnlyClientCashMarginAccount(final Long savingsAccountId) {
+        if (savingsAccountId == null) {
+            return false;
+        }
+        final String productSql = """
+                SELECT sp.short_name FROM m_savings_account sa
+                JOIN m_savings_product sp ON sp.id = sa.product_id
+                WHERE sa.id = ?
+                """;
+        final String shortName = jdbcTemplate.queryForObject(productSql, String.class, savingsAccountId);
+        if (!CASH_MARGIN_PRODUCT_SHORT_NAME.equals(shortName)) {
+            return false;
+        }
+        final String locSql = """
+                SELECT DISTINCT loc.product_type FROM m_line_of_credit loc
+                JOIN m_savings_account sa ON sa.client_id = loc.client_id
+                WHERE sa.id = ?
+                """;
+        final List<String> types = jdbcTemplate.queryForList(locSql, String.class, savingsAccountId);
+        return !types.isEmpty() && types.stream().allMatch(RECEIVABLE_NON_RECOURSE_LOC_PRODUCT_TYPE::equals);
+    }
+
+    public boolean isFactoringCashMarginDepositAccount(final Long savingsAccountId) {
+        return isFactoringLocSavingsAccount(savingsAccountId) || isFactoringOnlyClientCashMarginAccount(savingsAccountId);
     }
 
     /**

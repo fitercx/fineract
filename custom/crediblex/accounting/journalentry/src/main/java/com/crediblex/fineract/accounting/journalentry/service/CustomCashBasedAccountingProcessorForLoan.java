@@ -395,8 +395,13 @@ public class CustomCashBasedAccountingProcessorForLoan extends CashBasedAccounti
 
         if (overPaymentAmount != null && overPaymentAmount.compareTo(BigDecimal.ZERO) > 0) {
             totalDebitAmount = totalDebitAmount.add(overPaymentAmount);
-            this.helper.createCreditJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.OVERPAYMENT,
-                    loanProductId, paymentTypeId, loanId, transactionId, transactionDate, overPaymentAmount);
+            if (locAccountingHelper.isFactoringLocLoan(loanId) && locAccountingHelper.getFactoringPayableGLAccount() != null) {
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, overPaymentAmount,
+                        locAccountingHelper.getFactoringPayableGLAccount());
+            } else {
+                this.helper.createCreditJournalEntryForLoan(office, currencyCode, AccountingConstants.CashAccountsForLoan.OVERPAYMENT,
+                        loanProductId, paymentTypeId, loanId, transactionId, transactionDate, overPaymentAmount);
+            }
             if (loanTransactionDTO.getTransactionType().isGoodwillCredit()) {
                 populateDebitAccountEntry(loanProductId, overPaymentAmount,
                         AccountingConstants.CashAccountsForLoan.GOODWILL_CREDIT.getValue(), debitAccountMapForGoodwillCredit,
