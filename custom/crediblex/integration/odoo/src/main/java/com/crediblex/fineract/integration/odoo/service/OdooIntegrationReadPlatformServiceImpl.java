@@ -187,7 +187,7 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
         }
 
         // Fallback savings (FBSA) entries have no loan, so they are routed by business event alone
-        if (JournalEntryOdooTrackingService.isFallbackSavingsEvent(businessEventType)) {
+        if (JournalEntryOdooTrackingService.isNoLoanSavingsEvent(businessEventType)) {
             return findFallbackSavingsJournalCodeForGlCode(glCode, businessEventType);
         }
 
@@ -224,10 +224,12 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
         if (!Set.of("100062", "200080").contains(glCode)) {
             return null;
         }
-        if (JournalEntryOdooTrackingService.FALLBACK_SAVINGS_DEPOSIT_EVENT.equals(businessEventType)) {
+        if (JournalEntryOdooTrackingService.FALLBACK_SAVINGS_DEPOSIT_EVENT.equals(businessEventType)
+                || JournalEntryOdooTrackingService.SHARED_COLLECTION_DEPOSIT_EVENT.equals(businessEventType)) {
             return "BNK9";
         }
-        if (JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType)) {
+        if (JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType)
+                || JournalEntryOdooTrackingService.SHARED_COLLECTION_WITHDRAWAL_EVENT.equals(businessEventType)) {
             return "BNK6";
         }
         return null;

@@ -54,11 +54,11 @@ class FallbackSavingsJournalMappingTest {
 
     @Test
     void onlyFallbackEventsAreRecognised() {
-        assertTrue(JournalEntryOdooTrackingService.isFallbackSavingsEvent(DEPOSIT));
-        assertTrue(JournalEntryOdooTrackingService.isFallbackSavingsEvent(WITHDRAWAL));
-        assertFalse(JournalEntryOdooTrackingService.isFallbackSavingsEvent("SAVINGS_DEPOSIT"));
-        assertFalse(JournalEntryOdooTrackingService.isFallbackSavingsEvent("SAVINGS_WITHDRAWAL"));
-        assertFalse(JournalEntryOdooTrackingService.isFallbackSavingsEvent(null));
+        assertTrue(JournalEntryOdooTrackingService.isNoLoanSavingsEvent(DEPOSIT));
+        assertTrue(JournalEntryOdooTrackingService.isNoLoanSavingsEvent(WITHDRAWAL));
+        assertFalse(JournalEntryOdooTrackingService.isNoLoanSavingsEvent("SAVINGS_DEPOSIT"));
+        assertFalse(JournalEntryOdooTrackingService.isNoLoanSavingsEvent("SAVINGS_WITHDRAWAL"));
+        assertFalse(JournalEntryOdooTrackingService.isNoLoanSavingsEvent(null));
     }
 
     @Test

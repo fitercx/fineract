@@ -19,6 +19,7 @@ import com.crediblex.fineract.portfolio.loanaccount.util.PartialBackdatedCleared
 import com.crediblex.fineract.portfolio.loanaccount.util.PartialBackdatedLpiReprice;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepository;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLoanContext;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import java.lang.reflect.Field;
@@ -1533,8 +1534,8 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         final JsonCommand depositCommand = JsonCommand.fromExistingCommand(command.commandId(), json, parsedCommand, fromJsonHelper,
                 "savingsaccounts", null, null, null, null, linkedSavingsAccount.getId(), null, null, null, null, null, null, null, null);
 
-        final CommandProcessingResult depositResult = savingsAccountWritePlatformService.deposit(linkedSavingsAccount.getId(),
-                depositCommand);
+        final CommandProcessingResult depositResult = SharedCollectionLoanContext.callForLoan(loanId,
+                () -> savingsAccountWritePlatformService.deposit(linkedSavingsAccount.getId(), depositCommand));
         if (depositResult == null || depositResult.getResourceId() == null) {
             throw new GeneralPlatformDomainRuleException("error.msg.loan.charge.refund.savings.deposit.failed",
                     "The paid charge refund could not be credited to the linked savings account.", loanId, loanChargeId,

@@ -61,6 +61,14 @@ public class CredXSavingsAssociatedLoanService {
 
     private final JdbcTemplate jdbcTemplate;
 
+    public boolean isLinked(final Long savingsAccountId, final Long loanId) {
+        final Integer count = this.jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM m_portfolio_account_associations"
+                        + " WHERE linked_savings_account_id = ? AND loan_account_id = ? AND association_type_enum = 1",
+                Integer.class, savingsAccountId, loanId);
+        return count != null && count > 0;
+    }
+
     public void recordLoanLink(final Long savingsTransactionId, final Long loanId) {
         if (savingsTransactionId == null || loanId == null) {
             return;

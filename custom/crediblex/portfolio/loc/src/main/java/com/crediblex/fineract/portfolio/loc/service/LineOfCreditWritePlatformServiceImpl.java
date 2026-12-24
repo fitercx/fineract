@@ -28,6 +28,7 @@ import com.crediblex.fineract.portfolio.loc.charge.domain.LineOfCreditChargeRepo
 import com.crediblex.fineract.portfolio.loc.charge.domain.LineOfCreditLoanBuyerSupplierDetail;
 import com.crediblex.fineract.portfolio.loc.charge.domain.LineOfCreditLoanBuyerSupplierDetailRepository;
 import com.crediblex.fineract.portfolio.loc.charge.service.LineOfCreditChargeDomainService;
+import com.crediblex.fineract.portfolio.loc.collection.SharedCollectionLinkValidator;
 import com.crediblex.fineract.portfolio.loc.data.AddVendorRequest;
 import com.crediblex.fineract.portfolio.loc.data.LineOfCreditRequest;
 import com.crediblex.fineract.portfolio.loc.data.LocStatus;
@@ -110,6 +111,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
     private final ChargeRepositoryWrapper chargeRepository;
     private final FromJsonHelper fromJsonHelper;
     private final LineOfCreditAssembler lineOfCreditAssembler;
+    private final SharedCollectionLinkValidator sharedCollectionLinkValidator;
     private final SavingsAccountWritePlatformService savingsAccountWritePlatformService;
     private final PlatformSecurityContext context;
     private final LineOfCreditNoteRepository lineOfCreditNoteRepository;
@@ -1071,6 +1073,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
             JsonElement root = fromJsonHelper.parse(command.json());
             JsonArray approvedBuyersArray = fromJsonHelper.extractJsonArrayNamed("approvedBuyers", root);
 
+            renameBuyersById(approvedBuyersArray, lineOfCredit);
             List<LineOfCreditApprovedBuyers> newApprovedBuyers = parseApprovedBuyersFromJson(approvedBuyersArray, lineOfCredit);
 
             // Handle updating/replacing buyers
@@ -1100,6 +1103,28 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
         changes.put("approvedBuyers", approvedBuyersList);
 
         return new CommandProcessingResultBuilder().withCommandId(command.commandId()).withEntityId(lineOfCreditId).with(changes).build();
+    }
+
+    /** An entry that carries a buyer id is a rename, so the buyer keeps its id, loans and collection account. */
+    private static void renameBuyersById(final JsonArray approvedBuyers, final LineOfCredit lineOfCredit) {
+        if (approvedBuyers == null || lineOfCredit.getApprovedBuyers() == null) {
+            return;
+        }
+        for (final JsonElement element : approvedBuyers) {
+            final JsonObject buyer = element.getAsJsonObject();
+            if (buyer.has("id") && !buyer.get("id").isJsonNull()) {
+                final Long buyerId = buyer.get("id").getAsLong();
+                lineOfCredit.getApprovedBuyers().stream().filter(existing -> buyerId.equals(existing.getId()))
+                        .forEach(existing -> existing.setName(buyer.get("name").getAsString()));
+            }
+        }
+    }
+
+    private void rejectIfBuyerHasCollectionAccount(final LineOfCreditApprovedBuyers buyer) {
+        if (this.sharedCollectionLinkValidator.buyerHasCollectionAccount(buyer.getId())) {
+            throw new PlatformDataIntegrityException("error.msg.buyer.has.collection.account",
+                    "'" + buyer.getName() + "' has a shared collection account and cannot be deleted. Rename it instead.");
+        }
     }
 
     private List<LineOfCreditApprovedBuyers> parseApprovedBuyersFromJson(JsonArray approvedBuyersArray, LineOfCredit lineOfCredit) {
@@ -1151,6 +1176,7 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
         // Check if any buyers to be deleted are referenced by active loans
         for (LineOfCreditApprovedBuyers buyerToDelete : buyersToDelete) {
             if (buyerToDelete.getId() != null) {
+                rejectIfBuyerHasCollectionAccount(buyerToDelete);
                 List<LoanStatus> activeStatuses = List.of(LoanStatus.ACTIVE, LoanStatus.APPROVED, LoanStatus.CLOSED_OBLIGATIONS_MET,
                         LoanStatus.CLOSED_WRITTEN_OFF);
 
@@ -1308,6 +1334,8 @@ public class LineOfCreditWritePlatformServiceImpl implements LineOfCreditWritePl
         LineOfCreditApprovedBuyers vendor = lineOfCredit.getApprovedBuyers().stream().filter(v -> v.getId().equals(vendorId)).findFirst()
                 .orElseThrow(() -> new PlatformDataIntegrityException("error.msg.vendor.not.found",
                         "Vendor with id " + vendorId + " not found for this Line of Credit"));
+
+        rejectIfBuyerHasCollectionAccount(vendor);
 
         // Check if vendor is associated with any active drawdowns (loans)
         // We prevent deletion if the vendor has loans that are ACTIVE, OVERPAID, or have closed but obligations are met

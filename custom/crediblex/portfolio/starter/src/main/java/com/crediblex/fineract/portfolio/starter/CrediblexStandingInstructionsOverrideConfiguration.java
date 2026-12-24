@@ -25,6 +25,7 @@ import com.crediblex.fineract.portfolio.account.jobs.executestandinginstructions
 import com.crediblex.fineract.portfolio.account.repository.EzySqlLoanLocRepository;
 import com.crediblex.fineract.portfolio.account.repository.LoanLpiOutstandingReader;
 import com.crediblex.fineract.portfolio.account.service.StandingInstructionLpiSkipNotifier;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLedger;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.database.DatabaseSpecificSQLGenerator;
 import org.apache.fineract.portfolio.account.jobs.executestandinginstructions.ExecuteStandingInstructionsTasklet;
@@ -60,11 +61,11 @@ public class CrediblexStandingInstructionsOverrideConfiguration {
             PlatformTransactionManager transactionManager, LoanStatusWebhookPublisher loanStatusWebhookPublisher,
             TransactionTemplate transactionTemplate, EzySqlLoanLocRepository loanLocLookupRepository,
             LineOfCreditStatusWebhookPublisher lineOfCreditStatusWebhookPublisher, LoanLpiOutstandingReader loanLpiOutstandingReader,
-            ObjectProvider<StandingInstructionLpiSkipNotifier> lpiSkipNotifierProvider) {
+            ObjectProvider<StandingInstructionLpiSkipNotifier> lpiSkipNotifierProvider, SharedCollectionLedger sharedCollectionLedger) {
 
         return new CustomExecuteStandingInstructionsTasklet(standingInstructionReadPlatformService, jdbcTemplate, sqlGenerator,
                 accountTransfersWritePlatformService, savingsAccountAssembler, transactionManager, customCommandProcessingService,
                 fromApiJsonHelper, loanStatusWebhookPublisher, transactionTemplate, loanLocLookupRepository,
-                lineOfCreditStatusWebhookPublisher, loanLpiOutstandingReader, lpiSkipNotifierProvider);
+                lineOfCreditStatusWebhookPublisher, loanLpiOutstandingReader, lpiSkipNotifierProvider, sharedCollectionLedger);
     }
 }

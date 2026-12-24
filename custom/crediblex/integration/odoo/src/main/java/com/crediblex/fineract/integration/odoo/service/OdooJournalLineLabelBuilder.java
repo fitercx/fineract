@@ -85,9 +85,12 @@ public final class OdooJournalLineLabelBuilder {
             parts.add(clientName.trim());
         }
 
-        String eventLabel = JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType)
-                ? "Fallback Withdrawal"
-                : "Fallback Deposit";
+        String eventLabel = switch (businessEventType) {
+            case JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT -> "Fallback Withdrawal";
+            case JournalEntryOdooTrackingService.SHARED_COLLECTION_DEPOSIT_EVENT -> "Unallocated Collection Deposit";
+            case JournalEntryOdooTrackingService.SHARED_COLLECTION_WITHDRAWAL_EVENT -> "Unallocated Collection Withdrawal";
+            default -> "Fallback Deposit";
+        };
         parts.add(transactionDate != null ? eventLabel + " " + DATE_FORMAT.format(transactionDate) : eventLabel);
 
         if (isPresent(savingsAccountNo)) {

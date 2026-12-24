@@ -23,9 +23,11 @@ import com.crediblex.fineract.accounting.journalentry.service.LOCAccountingHelpe
 import com.crediblex.fineract.integration.odoo.domain.JournalEntryOdooSync;
 import com.crediblex.fineract.integration.odoo.domain.JournalEntryOdooSyncRepository;
 import com.crediblex.fineract.portfolio.accountdetails.service.CredXAccountDetailsReadPlatformServiceJpaRepositoryImpl;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLoanContext;
 import jakarta.annotation.PostConstruct;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.fineract.accounting.journalentry.domain.JournalEntry;
@@ -49,9 +51,15 @@ public class JournalEntryOdooTrackingService {
     static final String EARLY_CLOSURE_REFUND_EVENT = "EARLY_CLOSURE_REFUND";
     public static final String FALLBACK_SAVINGS_DEPOSIT_EVENT = "FALLBACK_SAVINGS_DEPOSIT";
     public static final String FALLBACK_SAVINGS_WITHDRAWAL_EVENT = "FALLBACK_SAVINGS_WITHDRAWAL";
+    public static final String SHARED_COLLECTION_DEPOSIT_EVENT = "SHARED_COLLECTION_DEPOSIT";
+    public static final String SHARED_COLLECTION_WITHDRAWAL_EVENT = "SHARED_COLLECTION_WITHDRAWAL";
 
-    public static boolean isFallbackSavingsEvent(String businessEventType) {
-        return FALLBACK_SAVINGS_DEPOSIT_EVENT.equals(businessEventType) || FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType);
+    /** Savings events posted to Odoo per transaction because they have no loan. */
+    private static final Set<String> NO_LOAN_SAVINGS_EVENTS = Set.of(FALLBACK_SAVINGS_DEPOSIT_EVENT, FALLBACK_SAVINGS_WITHDRAWAL_EVENT,
+            SHARED_COLLECTION_DEPOSIT_EVENT, SHARED_COLLECTION_WITHDRAWAL_EVENT);
+
+    public static boolean isNoLoanSavingsEvent(String businessEventType) {
+        return NO_LOAN_SAVINGS_EVENTS.contains(businessEventType);
     }
 
     private final BusinessEventNotifierService businessEventNotifierService;
@@ -118,6 +126,9 @@ public class JournalEntryOdooTrackingService {
                 String glCode = journalEntry.getGlAccount() != null ? journalEntry.getGlAccount().getGlCode() : null;
                 boolean isDebit = journalEntry.isDebitEntry();
                 businessEventType = getBusinessEventTypeFromSavingsTransaction(journalEntry.getSavingsTransactionId(), glCode, isDebit);
+                if (loanId == null && isOnSharedCollectionAccount(journalEntry)) {
+                    businessEventType = toUnallocatedEvent(businessEventType);
+                }
             }
 
             // Skip creating tracking records for ACCRUAL business events
@@ -167,6 +178,18 @@ public class JournalEntryOdooTrackingService {
             return locAccountingHelper.isNonRecourseLocSavingsAccount(savingsAccountId);
         }
         return false;
+    }
+
+    public boolean isOnSharedCollectionAccount(final JournalEntry journalEntry) {
+        return journalEntry.getSavingsTransactionId() != null && locAccountingHelper
+                .isSharedCollectionSavings(getSavingsAccountIdFromTransactionId(journalEntry.getSavingsTransactionId()));
+    }
+
+    private static String toUnallocatedEvent(final String businessEventType) {
+        if ("SAVINGS_DEPOSIT".equals(businessEventType)) {
+            return SHARED_COLLECTION_DEPOSIT_EVENT;
+        }
+        return "SAVINGS_WITHDRAWAL".equals(businessEventType) ? SHARED_COLLECTION_WITHDRAWAL_EVENT : businessEventType;
     }
 
     private Long getSavingsAccountIdFromTransactionId(Long savingsTransactionId) {
@@ -482,6 +505,10 @@ public class JournalEntryOdooTrackingService {
         }
 
         try {
+            // A shared account has many loans; only the running movement knows which one it is for.
+            if (locAccountingHelper.isSharedCollectionSavings(savingsAccountId)) {
+                return SharedCollectionLoanContext.currentLoanId();
+            }
             // Query m_portfolio_account_associations to find linked loan account
             String sql = "SELECT loan_account_id FROM m_portfolio_account_associations WHERE linked_savings_account_id = ?";
             List<Long> loanIds = accountDetailsService.getJdbcTemplate().queryForList(sql, Long.class, savingsAccountId);

@@ -59,6 +59,7 @@ public class SettlementsReportReadService {
                   AND paa.association_type_enum = 1
                   AND paa.is_active = TRUE
                 ORDER BY
+                    CASE WHEN l.id = t.associated_loan_id THEN 0 ELSE 1 END,
                     CASE WHEN l.disbursedon_date = t.transaction_date THEN 0 ELSE 1 END,
                     ABS(COALESCE(l.principal_disbursed_derived, 0) - t.amount),
                     l.id DESC
