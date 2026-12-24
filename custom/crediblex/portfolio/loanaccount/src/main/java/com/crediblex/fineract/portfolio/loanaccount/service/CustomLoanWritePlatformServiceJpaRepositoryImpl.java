@@ -35,6 +35,7 @@ import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepository;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditTransactionType;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditBalanceUpdateService;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditFacilityStatusRules;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLoanContext;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsAssociatedLoanService;
 import com.google.common.collect.Lists;
 import com.google.gson.JsonElement;
@@ -954,8 +955,8 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
                 originalCommand.getProductId(), originalCommand.getCreditBureauId(), originalCommand.getOrganisationCreditBureauId(), null,
                 null);
 
-        final CommandProcessingResult withdrawalResult = this.savingsAccountWritePlatformService.withdrawal(savingsAccountId,
-                withdrawalCommand);
+        final CommandProcessingResult withdrawalResult = SharedCollectionLoanContext.callForLoan(originalCommand.getLoanId(),
+                () -> this.savingsAccountWritePlatformService.withdrawal(savingsAccountId, withdrawalCommand));
         markSavingsWithdrawalAsDisbursal(withdrawalResult.getResourceId(), originalCommand.getLoanId());
     }
 
@@ -3099,7 +3100,8 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
                     collectionAccount.getId(), null, null, loan.getClientId(), null, collectionAccount.getId(), null, null, null, null,
                     null, null, null);
 
-            savingsAccountWritePlatformService.withdrawal(collectionAccount.getId(), withdrawalCommand);
+            SharedCollectionLoanContext.runForLoan(loan.getId(),
+                    () -> savingsAccountWritePlatformService.withdrawal(collectionAccount.getId(), withdrawalCommand));
 
             log.info(
                     "Withdrew processing fee {} from collection account {} for loan {} (isShortDisbursal=false, full disbursement with upfront fee collection)",

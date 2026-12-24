@@ -71,6 +71,7 @@ import com.crediblex.fineract.portfolio.loc.charge.data.LineOfCreditApprovedBuye
 import com.crediblex.fineract.portfolio.loc.data.LineOfCreditSummary;
 import com.crediblex.fineract.portfolio.loc.data.LocProductType;
 import com.crediblex.fineract.portfolio.loc.service.LineOfCreditReadPlatformService;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLedger;
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.ResultSet;
@@ -225,6 +226,7 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
     private final AccountAssociationsRepository accountAssociationsRepository;
     private final CustomReversedChargeCalculationService customReversedChargeCalculationService;
     private final DpdRepaymentStrategyResolver dpdRepaymentStrategyResolver;
+    private final SharedCollectionLedger sharedCollectionLedger;
 
     public CredXLoanReadPlatformServiceImpl(JdbcTemplate jdbcTemplate, PlatformSecurityContext context,
             LoanRepositoryWrapper loanRepositoryWrapper, ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository,
@@ -249,7 +251,7 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
             LineOfCreditReadPlatformService lineOfCreditReadPlatformService,
             LoanLineOfCreditParamsRepository loanLineOfCreditParamsRepository, AccountAssociationsRepository accountAssociationsRepository,
             CustomReversedChargeCalculationService customReversedChargeCalculationService,
-            DpdRepaymentStrategyResolver dpdRepaymentStrategyResolver) {
+            DpdRepaymentStrategyResolver dpdRepaymentStrategyResolver, SharedCollectionLedger sharedCollectionLedger) {
         super(jdbcTemplate, context, loanRepositoryWrapper, applicationCurrencyRepository, loanProductReadPlatformService,
                 clientReadPlatformService, groupReadPlatformService, loanDropdownReadPlatformService, fundReadPlatformService,
                 chargeReadPlatformService, codeValueReadPlatformService, calendarReadPlatformService, staffReadPlatformService,
@@ -272,6 +274,7 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
         this.accountAssociationsRepository = accountAssociationsRepository;
         this.customReversedChargeCalculationService = customReversedChargeCalculationService;
         this.dpdRepaymentStrategyResolver = dpdRepaymentStrategyResolver;
+        this.sharedCollectionLedger = sharedCollectionLedger;
     }
 
     @Override
@@ -3543,8 +3546,10 @@ public class CredXLoanReadPlatformServiceImpl extends LoanReadPlatformServiceImp
             loanTransactionData.getAdditionalAttributes().put("linkedSavingsAccountAccountNo", linkedSavingsAccount.getAccountNumber());
             loanTransactionData.getAdditionalAttributes().put("linkedSavingsAccountProductName",
                     linkedSavingsAccount.savingsProduct().getName());
-            loanTransactionData.getAdditionalAttributes().put("linkedSavingsAccountAvailableBalance",
-                    linkedSavingsAccount.getWithdrawableBalance());
+            loanTransactionData.getAdditionalAttributes().put("linkedSavingsAccountAvailableBalance", this.sharedCollectionLedger
+                    .spendableForLoan(linkedSavingsAccount.getId(), loan.getId(), linkedSavingsAccount.getWithdrawableBalance()));
+            loanTransactionData.getAdditionalAttributes().put("linkedSavingsAccountIsShared",
+                    this.sharedCollectionLedger.isShared(linkedSavingsAccount.getId()));
             loanTransactionData.getAdditionalAttributes().put("isReceivableLineOfCredit", lineOfCreditOptions.isPresent()
                     && lineOfCreditOptions.get().getLineOfCredit().getProductType() == LocProductType.RECEIVABLE);
 

@@ -243,6 +243,16 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
                 movesCreated += result.getMovesCreated();
             }
 
+            // Every shared account entry should have a loan or an unallocated event. Anything else would wait forever.
+            for (JournalEntryOdooSync entry : entriesWithoutLoanId) {
+                if (!CASH_MARGIN_EVENT.equals(entry.getBusinessEventType())
+                        && !JournalEntryOdooTrackingService.isNoLoanSavingsEvent(entry.getBusinessEventType())
+                        && journalEntryOdooTrackingService.isOnSharedCollectionAccount(entry.getJournalEntry())) {
+                    failureCount++;
+                    failedEntryDetails.add(createFailedEntryDetail(entry, "Shared collection account entry has no loan and stays pending"));
+                }
+            }
+
             log.info("Odoo Journal Entries Sync Job completed - Success: {}, Failures: {}, Moves Created: {}", successCount, failureCount,
                     movesCreated);
 
@@ -268,7 +278,7 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     static List<List<JournalEntryOdooSync>> groupFallbackSavingsEntriesByTransaction(List<JournalEntryOdooSync> entriesWithoutLoanId) {
         Map<Long, List<JournalEntryOdooSync>> byTransaction = new LinkedHashMap<>();
         for (JournalEntryOdooSync entry : entriesWithoutLoanId) {
-            if (!JournalEntryOdooTrackingService.isFallbackSavingsEvent(entry.getBusinessEventType())
+            if (!JournalEntryOdooTrackingService.isNoLoanSavingsEvent(entry.getBusinessEventType())
                     || entry.getJournalEntry().getSavingsTransactionId() == null) {
                 continue;
             }

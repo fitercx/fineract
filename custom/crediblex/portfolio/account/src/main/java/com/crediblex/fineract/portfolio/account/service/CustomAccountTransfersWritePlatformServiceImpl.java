@@ -18,6 +18,7 @@ import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncU
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.PartialBackdatedLpiReplay;
 import com.crediblex.fineract.portfolio.loanaccount.util.SavingsToSavingsTransferContext;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLoanContext;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsAssociatedLoanService;
 import com.crediblex.fineract.portfolio.savings.service.CredXSavingsTransactionSubTypeService;
 import java.math.BigDecimal;
@@ -155,6 +156,32 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
 
     @Override
     public CommandProcessingResult create(JsonCommand command) {
+        return SharedCollectionLoanContext.callForLoan(loanIdOf(command), () -> createTransfer(command));
+    }
+
+    /** The loan on either side of the transfer, or null for savings to savings, which moves unallocated money. */
+    private static Long loanIdOf(final JsonCommand command) {
+        if (PortfolioAccountType.fromInt(command.integerValueSansLocaleOfParameterNamed(toAccountTypeParamName)).isLoanAccount()) {
+            return command.longValueOfParameterNamed(toAccountIdParamName);
+        }
+        if (PortfolioAccountType.fromInt(command.integerValueSansLocaleOfParameterNamed(fromAccountTypeParamName)).isLoanAccount()) {
+            return command.longValueOfParameterNamed(fromAccountIdParamName);
+        }
+        return null;
+    }
+
+    private static Long loanIdOf(final AccountTransferDTO dto) {
+        final AccountTransferDetails details = dto.getAccountTransferDetails();
+        if (dto.getToAccountType().isLoanAccount()) {
+            return details == null ? dto.getToAccountId() : details.toLoanAccount().getId();
+        }
+        if (dto.getFromAccountType().isLoanAccount()) {
+            return details == null ? dto.getFromAccountId() : details.fromLoanAccount().getId();
+        }
+        return null;
+    }
+
+    private CommandProcessingResult createTransfer(final JsonCommand command) {
         boolean isRegularTransaction = true;
 
         this.accountTransfersDataValidator.validate(command);
@@ -328,6 +355,10 @@ public class CustomAccountTransfersWritePlatformServiceImpl extends AccountTrans
     @Override
     @Transactional
     public Long transferFunds(final AccountTransferDTO accountTransferDTO) {
+        return SharedCollectionLoanContext.callForLoan(loanIdOf(accountTransferDTO), () -> executeTransfer(accountTransferDTO));
+    }
+
+    private Long executeTransfer(final AccountTransferDTO accountTransferDTO) {
         Long transferTransactionId = null;
         final boolean isAccountTransfer = true;
         final boolean isRegularTransaction = accountTransferDTO.isRegularTransaction();

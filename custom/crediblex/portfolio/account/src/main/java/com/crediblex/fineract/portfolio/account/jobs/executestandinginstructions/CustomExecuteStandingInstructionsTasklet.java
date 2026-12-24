@@ -30,6 +30,7 @@ import com.crediblex.fineract.portfolio.loanaccount.data.LocStatusAggregationDat
 import com.crediblex.fineract.portfolio.loanaccount.util.LocStatusAggregationUtils;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepository;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLedger;
 import com.google.gson.JsonElement;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -104,6 +105,7 @@ public class CustomExecuteStandingInstructionsTasklet extends ExecuteStandingIns
     private final LineOfCreditStatusWebhookPublisher lineOfCreditStatusWebhookPublisher;
     private final LoanLpiOutstandingReader loanLpiOutstandingReader;
     private final ObjectProvider<StandingInstructionLpiSkipNotifier> lpiSkipNotifierProvider;
+    private final SharedCollectionLedger sharedCollectionLedger;
 
     @Autowired(required = false)
     private LineOfCreditRepository lineOfCreditRepository;
@@ -117,7 +119,7 @@ public class CustomExecuteStandingInstructionsTasklet extends ExecuteStandingIns
             FromJsonHelper fromApiJsonHelper, LoanStatusWebhookPublisher loanStatusWebhookPublisher,
             TransactionTemplate transactionTemplate, EzySqlLoanLocRepository ezySqlLoanLocRepository,
             LineOfCreditStatusWebhookPublisher lineOfCreditStatusWebhookPublisher, LoanLpiOutstandingReader loanLpiOutstandingReader,
-            ObjectProvider<StandingInstructionLpiSkipNotifier> lpiSkipNotifierProvider) {
+            ObjectProvider<StandingInstructionLpiSkipNotifier> lpiSkipNotifierProvider, SharedCollectionLedger sharedCollectionLedger) {
 
         super(standingInstructionReadPlatformService, jdbcTemplate, sqlGenerator, accountTransfersWritePlatformService);
         this.standingInstructionReadPlatformService = standingInstructionReadPlatformService;
@@ -134,6 +136,7 @@ public class CustomExecuteStandingInstructionsTasklet extends ExecuteStandingIns
         this.lineOfCreditStatusWebhookPublisher = lineOfCreditStatusWebhookPublisher;
         this.loanLpiOutstandingReader = loanLpiOutstandingReader;
         this.lpiSkipNotifierProvider = lpiSkipNotifierProvider;
+        this.sharedCollectionLedger = sharedCollectionLedger;
     }
 
     @Override
@@ -359,7 +362,7 @@ public class CustomExecuteStandingInstructionsTasklet extends ExecuteStandingIns
         boolean transferCompleted = false;
         boolean isPartialPayment = false;
 
-        BigDecimal availableBalance = getAvailableBalance(accountTransferDTO.getFromAccountId());
+        BigDecimal availableBalance = getAvailableBalance(accountTransferDTO.getFromAccountId(), accountTransferDTO.getToAccountId());
         if (availableBalance.compareTo(BigDecimal.ZERO) <= 0) {
             return transferCompleted;
         }
@@ -463,7 +466,7 @@ public class CustomExecuteStandingInstructionsTasklet extends ExecuteStandingIns
      * with a zero balance it follows the normal path so no LPI alert is raised.
      */
     private Optional<SkippedStandingInstruction> findLpiSkip(StandingInstructionData data, BigDecimal scheduledAmount, LocalDate runDate) {
-        BigDecimal availableBalance = getAvailableBalance(data.getFromAccount().getId());
+        BigDecimal availableBalance = getAvailableBalance(data.getFromAccount().getId(), data.getToAccount().getId());
         if (availableBalance.compareTo(BigDecimal.ZERO) <= 0) {
             return Optional.empty();
         }
@@ -505,6 +508,11 @@ public class CustomExecuteStandingInstructionsTasklet extends ExecuteStandingIns
     /**
      * Fetches the available balance from the source account. Uses getWithdrawableBalance() for SAVINGS account type.
      */
+    /** On a shared collection account a loan may only be swept from the money reserved for it. */
+    private BigDecimal getAvailableBalance(final Long savingsAccountId, final Long loanId) {
+        return sharedCollectionLedger.spendableForLoan(savingsAccountId, loanId, getAvailableBalance(savingsAccountId));
+    }
+
     public BigDecimal getAvailableBalance(Long savingsAccountId) {
         SavingsAccount account = savingsAccountAssembler.assembleFrom(savingsAccountId, false);
         return account.getWithdrawableBalance();

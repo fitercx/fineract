@@ -9,6 +9,7 @@ import com.crediblex.fineract.portfolio.loanaccount.exception.LineOfCreditIsNotA
 import com.crediblex.fineract.portfolio.loc.charge.domain.LineOfCreditCounterpartyType;
 import com.crediblex.fineract.portfolio.loc.charge.domain.LineOfCreditLoanBuyerSupplierDetail;
 import com.crediblex.fineract.portfolio.loc.charge.domain.LineOfCreditLoanBuyerSupplierDetailRepository;
+import com.crediblex.fineract.portfolio.loc.collection.SharedCollectionLinkValidator;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCredit;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditApprovedBuyersRepository;
 import com.crediblex.fineract.portfolio.loc.domain.LineOfCreditRepositoryWrapper;
@@ -90,6 +91,7 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
     private final LineOfCreditLoanBuyerSupplierDetailRepository lineOfCreditLoanBuyerSupplierDetailRepository;
     private final ConfigurationDomainService configurationDomainService;
     private final LineOfCreditBalanceUpdateService lineOfCreditBalanceUpdateService;
+    private final SharedCollectionLinkValidator sharedCollectionLinkValidator;
 
     public CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl(PlatformSecurityContext context,
             LoanApplicationTransitionValidator loanApplicationTransitionValidator, LoanApplicationValidator loanApplicationValidator,
@@ -107,7 +109,8 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
             FromJsonHelper fromApiJsonHelper, LineOfCreditRepositoryWrapper lineOfCreditRepositoryWrapper,
             LineOfCreditApprovedBuyersRepository lineOfCreditApprovedBuyersRepository,
             LineOfCreditLoanBuyerSupplierDetailRepository lineOfCreditLoanBuyerSupplierDetailRepository,
-            ConfigurationDomainService configurationDomainService, LineOfCreditBalanceUpdateService lineOfCreditBalanceUpdateService) {
+            ConfigurationDomainService configurationDomainService, LineOfCreditBalanceUpdateService lineOfCreditBalanceUpdateService,
+            SharedCollectionLinkValidator sharedCollectionLinkValidator) {
         super(context, loanApplicationTransitionValidator, loanApplicationValidator, loanRepositoryWrapper, noteRepository, loanAssembler,
                 loanRepaymentScheduleTransactionProcessorFactory, calendarRepository, calendarInstanceRepository, savingsAccountRepository,
                 accountAssociationsRepository, businessEventNotifierService, loanScheduleAssembler, loanUtilService,
@@ -122,6 +125,7 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
         this.lineOfCreditLoanBuyerSupplierDetailRepository = lineOfCreditLoanBuyerSupplierDetailRepository;
         this.configurationDomainService = configurationDomainService;
         this.lineOfCreditBalanceUpdateService = lineOfCreditBalanceUpdateService;
+        this.sharedCollectionLinkValidator = sharedCollectionLinkValidator;
     }
 
     private void handleFactorRateProduct(final Loan loan, final JsonCommand command) {
@@ -201,6 +205,7 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
             }
 
             loanRepositoryWrapper.flush();
+            this.sharedCollectionLinkValidator.validateNewDrawdown(loan.getId());
             // Check mandatory datatable entries were created
             if (!loan.getLoanProduct().isEnableLocPayable() && !loan.getLoanProduct().isEnableLocReceivable()) {
                 this.entityDatatableChecksWritePlatformService.runTheCheckForProduct(loan.getId(), EntityTables.LOAN.getName(),
@@ -282,6 +287,8 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
                 updateWithLineOfCreditParams(command, loanId, changes, originalPrincipal, originalTransactionDate,
                         loan.getSubmittedOnDate());
             }
+            this.loanRepositoryWrapper.flush();
+            this.sharedCollectionLinkValidator.validateModifiedDrawdown(loanId);
 
             return new CommandProcessingResultBuilder() //
                     .withEntityId(loanId) //

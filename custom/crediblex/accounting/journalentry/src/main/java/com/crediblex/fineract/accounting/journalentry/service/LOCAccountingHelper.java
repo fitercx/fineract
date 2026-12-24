@@ -537,6 +537,30 @@ public class LOCAccountingHelper {
         return count != null && count > 0;
     }
 
+    /** True when the account is registered as a shared LOC collection account. */
+    public boolean isSharedCollectionSavings(final Long savingsId) {
+        if (savingsId == null) {
+            return false;
+        }
+        final Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM m_loc_collection_account WHERE savings_account_id = ?",
+                Integer.class, savingsId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * Loan product of a shared collection account, taken from its LOC so it is known before the first drawdown and
+     * never depends on which linked loan is found first. Null when the account is not shared.
+     */
+    public Long getSharedCollectionLoanProductId(final Long savingsId) {
+        final List<Long> productIds = jdbcTemplate.queryForList("""
+                SELECT pl.id FROM m_loc_collection_account ca
+                JOIN m_line_of_credit loc ON loc.id = ca.line_of_credit_id
+                JOIN m_product_loan pl ON pl.external_id = CASE WHEN loc.product_type = 'PAYABLE' THEN ? ELSE ? END
+                WHERE ca.savings_account_id = ?
+                """, Long.class, PAYABLE_LOC_PRODUCT_EXTERNAL_ID, LOC_RECEIVABLE_PRODUCT_EXTERNAL_ID, savingsId);
+        return productIds.isEmpty() ? null : productIds.get(0);
+    }
+
     /**
      * Check if savings product is the client Fallback Savings Account (short name FBSA).
      *

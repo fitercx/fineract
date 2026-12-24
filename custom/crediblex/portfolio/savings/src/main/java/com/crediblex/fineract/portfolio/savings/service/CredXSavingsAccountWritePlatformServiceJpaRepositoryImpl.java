@@ -1,17 +1,21 @@
 package com.crediblex.fineract.portfolio.savings.service;
 
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLedger;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLoanContext;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.apache.fineract.accounting.journalentry.service.JournalEntryWritePlatformService;
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResultBuilder;
 import org.apache.fineract.infrastructure.core.exception.ErrorHandler;
+import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
 import org.apache.fineract.infrastructure.core.exception.PlatformServiceUnavailableException;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.dataqueries.service.EntityDatatableChecksWritePlatformService;
@@ -30,6 +34,7 @@ import org.apache.fineract.portfolio.note.domain.NoteRepository;
 import org.apache.fineract.portfolio.paymentdetail.service.PaymentDetailWritePlatformService;
 import org.apache.fineract.portfolio.savings.SavingsApiConstants;
 import org.apache.fineract.portfolio.savings.data.SavingsAccountChargeDataValidator;
+import org.apache.fineract.portfolio.savings.data.SavingsAccountConstant;
 import org.apache.fineract.portfolio.savings.data.SavingsAccountDataValidator;
 import org.apache.fineract.portfolio.savings.data.SavingsAccountTransactionDataValidator;
 import org.apache.fineract.portfolio.savings.domain.DepositAccountOnHoldTransaction;
@@ -54,6 +59,8 @@ import org.springframework.stereotype.Service;
 public class CredXSavingsAccountWritePlatformServiceJpaRepositoryImpl extends SavingsAccountWritePlatformServiceJpaRepositoryImpl {
 
     private final CredXSavingsTransactionSubTypeService transactionSubTypeService;
+    private final SharedCollectionLedger sharedCollectionLedger;
+    private final CredXSavingsAssociatedLoanService associatedLoanService;
 
     public CredXSavingsAccountWritePlatformServiceJpaRepositoryImpl(PlatformSecurityContext context,
             SavingsAccountDataValidator fromApiJsonDeserializer, SavingsAccountRepositoryWrapper savingAccountRepositoryWrapper,
@@ -70,7 +77,8 @@ public class CredXSavingsAccountWritePlatformServiceJpaRepositoryImpl extends Sa
             EntityDatatableChecksWritePlatformService entityDatatableChecksWritePlatformService, AppUserRepositoryWrapper appuserRepository,
             StandingInstructionRepository standingInstructionRepository, BusinessEventNotifierService businessEventNotifierService,
             GSIMRepositoy gsimRepository, SavingsAccountInterestPostingService savingsAccountInterestPostingService,
-            ErrorHandler errorHandler, CredXSavingsTransactionSubTypeService transactionSubTypeService) {
+            ErrorHandler errorHandler, CredXSavingsTransactionSubTypeService transactionSubTypeService,
+            SharedCollectionLedger sharedCollectionLedger, CredXSavingsAssociatedLoanService associatedLoanService) {
         super(context, fromApiJsonDeserializer, savingAccountRepositoryWrapper, staffRepository, savingsAccountTransactionRepository,
                 savingAccountAssembler, savingsAccountTransactionDataValidator, savingsAccountChargeDataValidator,
                 paymentDetailWritePlatformService, journalEntryWritePlatformService, savingsAccountDomainService, noteRepository,
@@ -80,13 +88,56 @@ public class CredXSavingsAccountWritePlatformServiceJpaRepositoryImpl extends Sa
                 standingInstructionRepository, businessEventNotifierService, gsimRepository, savingsAccountInterestPostingService,
                 errorHandler);
         this.transactionSubTypeService = transactionSubTypeService;
+        this.sharedCollectionLedger = sharedCollectionLedger;
+        this.associatedLoanService = associatedLoanService;
     }
 
     @Override
     public CommandProcessingResult withdrawal(final Long savingsId, final JsonCommand command) {
-        final CommandProcessingResult result = super.withdrawal(savingsId, command);
+        final CommandProcessingResult result = forRequestedLoan(savingsId, command, () -> super.withdrawal(savingsId, command));
         this.transactionSubTypeService.markFromPaymentType(result.getResourceId());
         return result;
+    }
+
+    @Override
+    public CommandProcessingResult deposit(final Long savingsId, final JsonCommand command) {
+        return forRequestedLoan(savingsId, command, () -> super.deposit(savingsId, command));
+    }
+
+    /** Runs a deposit or withdrawal for {@code associatedLoanId} when the caller names one, and records the link. */
+    private CommandProcessingResult forRequestedLoan(final Long savingsId, final JsonCommand command,
+            final Supplier<CommandProcessingResult> action) {
+        final Long loanId = command.longValueOfParameterNamed(SavingsAccountConstant.associatedLoanIdParamName);
+        if (loanId == null) {
+            return action.get();
+        }
+        if (!this.associatedLoanService.isLinked(savingsId, loanId)) {
+            throw new GeneralPlatformDomainRuleException("error.msg.savings.transaction.loan.not.linked",
+                    "Loan " + loanId + " does not use savings account " + savingsId, loanId, savingsId);
+        }
+        final CommandProcessingResult result = SharedCollectionLoanContext.callForLoan(loanId, action);
+        this.associatedLoanService.recordLoanLink(result.getResourceId(), loanId);
+        return result;
+    }
+
+    @Override
+    public CommandProcessingResult adjustSavingsTransaction(final Long savingsId, final Long transactionId, final JsonCommand command) {
+        rejectOnSharedAccount(savingsId);
+        return super.adjustSavingsTransaction(savingsId, transactionId, command);
+    }
+
+    @Override
+    public CommandProcessingResult reverseTransaction(final Long savingsId, final Long transactionId,
+            final boolean allowAccountTransferModification, final JsonCommand command) {
+        rejectOnSharedAccount(savingsId);
+        return super.reverseTransaction(savingsId, transactionId, allowAccountTransferModification, command);
+    }
+
+    private void rejectOnSharedAccount(final Long savingsId) {
+        if (this.sharedCollectionLedger.isShared(savingsId)) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loc.collection.transaction.edit.not.allowed",
+                    "Transactions on a shared collection account cannot be edited. Undo the transaction and enter it again.", savingsId);
+        }
     }
 
     @Override
@@ -96,6 +147,7 @@ public class CredXSavingsAccountWritePlatformServiceJpaRepositoryImpl extends Sa
         final boolean isSavingsInterestPostingAtCurrentPeriodEnd = this.configurationDomainService
                 .isSavingsInterestPostingAtCurrentPeriodEnd();
         final Integer financialYearBeginningMonth = this.configurationDomainService.retrieveFinancialYearBeginningMonth();
+        final boolean shared = this.sharedCollectionLedger.lockIfShared(savingsId);
         final SavingsAccount account = this.savingAccountAssembler.assembleFrom(savingsId, false);
         final Set<Long> existingTransactionIds = new HashSet<>();
         final Set<Long> existingReversedTransactionIds = new HashSet<>();
@@ -160,6 +212,10 @@ public class CredXSavingsAccountWritePlatformServiceJpaRepositoryImpl extends Sa
                 false);
         account.activateAccountBasedOnBalance();
         this.savingAccountRepositoryWrapper.saveAndFlush(account);
+        if (shared) {
+            this.sharedCollectionLedger.reverseForSavingsTransaction(savingsId, transactionId);
+            this.sharedCollectionLedger.assertCovered(savingsId);
+        }
         postJournalEntries(account, existingTransactionIds, existingReversedTransactionIds, false);
         return new CommandProcessingResultBuilder() //
                 .withEntityId(savingsId) //

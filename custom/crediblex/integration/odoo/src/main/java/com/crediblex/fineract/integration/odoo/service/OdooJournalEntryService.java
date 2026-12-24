@@ -900,7 +900,7 @@ public class OdooJournalEntryService {
         // Use the first entry for common values like date
         JournalEntry firstEntry = entries.get(0);
 
-        if (JournalEntryOdooTrackingService.isFallbackSavingsEvent(businessEventType)) {
+        if (JournalEntryOdooTrackingService.isNoLoanSavingsEvent(businessEventType)) {
             String label = buildFallbackSavingsLabel(firstEntry, businessEventType);
             Map<String, Object> moveValues = new HashMap<>();
             moveValues.put("journal_id", journalId);

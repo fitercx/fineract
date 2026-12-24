@@ -339,6 +339,10 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
         if (savingsId == null) {
             return null;
         }
+        final Long sharedAccountProductId = locAccountingHelper.getSharedCollectionLoanProductId(savingsId);
+        if (sharedAccountProductId != null) {
+            return sharedAccountProductId;
+        }
 
         try {
             // Query the linked loan product from m_portfolio_account_associations

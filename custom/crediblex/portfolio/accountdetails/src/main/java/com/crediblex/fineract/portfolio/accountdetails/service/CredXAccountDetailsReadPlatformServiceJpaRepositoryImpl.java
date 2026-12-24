@@ -479,7 +479,10 @@ public class CredXAccountDetailsReadPlatformServiceJpaRepositoryImpl extends Acc
                                             -- Repayments, LPI refunds and foreclosure refunds can create multiple
                                             -- active transfer details for the same linked loan/savings pair. Keep
                                             -- the client account summary at one row per logical association.
-                                            where act.transfer_type = 1 and act.from_loan_account_id is not null) as transfer_info
+                                            where act.transfer_type = 1 and act.from_loan_account_id is not null
+                                            -- A shared collection account has many loans; keep it to one row.
+                                            and not exists (select 1 from m_loc_collection_account ca
+                                                            where ca.savings_account_id = act.to_savings_account_id)) as transfer_info
                                             on sa.id = transfer_info.to_savings_account_id
                             """);
             accountsSummary.append(" left join m_loan ml on ml.id = transfer_info.from_loan_account_id ");

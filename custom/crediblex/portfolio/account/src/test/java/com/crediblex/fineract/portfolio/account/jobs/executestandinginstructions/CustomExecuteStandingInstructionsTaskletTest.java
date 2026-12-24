@@ -19,6 +19,7 @@
 package com.crediblex.fineract.portfolio.account.jobs.executestandinginstructions;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -29,6 +30,7 @@ import com.crediblex.fineract.portfolio.account.data.SkippedStandingInstruction;
 import com.crediblex.fineract.portfolio.account.repository.EzySqlLoanLocRepository;
 import com.crediblex.fineract.portfolio.account.repository.LoanLpiOutstandingReader;
 import com.crediblex.fineract.portfolio.account.service.StandingInstructionLpiSkipNotifier;
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLedger;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.MonthDay;
@@ -86,6 +88,7 @@ class CustomExecuteStandingInstructionsTaskletTest {
     private LineOfCreditStatusWebhookPublisher lineOfCreditStatusWebhookPublisher;
     private LoanLpiOutstandingReader loanLpiOutstandingReader;
     private StandingInstructionLpiSkipNotifier lpiSkipNotifier;
+    private SharedCollectionLedger sharedCollectionLedger;
 
     @BeforeEach
     void setUp() {
@@ -104,6 +107,8 @@ class CustomExecuteStandingInstructionsTaskletTest {
         loanLpiOutstandingReader = mock(LoanLpiOutstandingReader.class);
         when(loanLpiOutstandingReader.outstandingLpi(anyLong())).thenReturn(BigDecimal.ZERO);
         lpiSkipNotifier = mock(StandingInstructionLpiSkipNotifier.class);
+        sharedCollectionLedger = mock(SharedCollectionLedger.class);
+        when(sharedCollectionLedger.spendableForLoan(anyLong(), anyLong(), any())).thenAnswer(call -> call.getArgument(2));
         @SuppressWarnings("unchecked")
         ObjectProvider<StandingInstructionLpiSkipNotifier> lpiSkipNotifierProvider = mock(ObjectProvider.class);
         when(lpiSkipNotifierProvider.getIfAvailable()).thenReturn(lpiSkipNotifier);
@@ -116,7 +121,26 @@ class CustomExecuteStandingInstructionsTaskletTest {
         tasklet = new CustomExecuteStandingInstructionsTasklet(standingInstructionReadPlatformService, jdbcTemplate, sqlGenerator,
                 accountTransfersWritePlatformService, savingsAccountAssembler, platformTransactionManager, customCommandProcessingService,
                 fromApiJsonHelper, loanStatusWebhookPublisher, transactionTemplate, ezySqlLoanLocRepository,
-                lineOfCreditStatusWebhookPublisher, loanLpiOutstandingReader, lpiSkipNotifierProvider);
+                lineOfCreditStatusWebhookPublisher, loanLpiOutstandingReader, lpiSkipNotifierProvider, sharedCollectionLedger);
+    }
+
+    @Test
+    void sweepOnSharedAccountTakesOnlyTheLoansReserve() throws Exception {
+        StandingInstructionData instruction = realStandingInstructionData(10L, "Shared SI", new BigDecimal("100.00"),
+                PortfolioAccountType.SAVINGS, 1L, PortfolioAccountType.LOAN, 2L, StandingInstructionType.FIXED,
+                AccountTransferRecurrenceType.PERIODIC, PeriodFrequencyType.MONTHS, 1, 20, LocalDate.of(2025, 5, 20));
+        when(standingInstructionReadPlatformService.retrieveAll(StandingInstructionStatus.ACTIVE.getValue()))
+                .thenReturn(Collections.singletonList(instruction));
+        SavingsAccount savingsAccount = mock(SavingsAccount.class);
+        when(savingsAccount.getWithdrawableBalance()).thenReturn(new BigDecimal("1000.00"));
+        when(savingsAccountAssembler.assembleFrom(1L, false)).thenReturn(savingsAccount);
+        when(sharedCollectionLedger.spendableForLoan(1L, 2L, new BigDecimal("1000.00"))).thenReturn(new BigDecimal("40.00"));
+
+        tasklet.execute(mock(StepContribution.class), mock(ChunkContext.class));
+
+        ArgumentCaptor<AccountTransferDTO> transfer = ArgumentCaptor.forClass(AccountTransferDTO.class);
+        verify(accountTransfersWritePlatformService).transferFunds(transfer.capture());
+        assertEquals(new BigDecimal("40.00"), transfer.getValue().getTransactionAmount());
     }
 
     @Test

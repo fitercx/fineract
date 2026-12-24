@@ -216,6 +216,42 @@ public class LineOfCreditCommandWrapperBuilder {
         return this;
     }
 
+    public LineOfCreditCommandWrapperBuilder setSharedCollection(final Long lineOfCreditId, final Long clientId) {
+        this.clientId = clientId;
+        this.actionName = "SETSHAREDCOLLECTION";
+        this.entityName = LineOfCreditApiConstants.LINE_OF_CREDIT;
+        this.entityId = lineOfCreditId;
+        this.href = "/v1/clients/" + clientId + "/creditlines/" + lineOfCreditId + "/setsharedcollection";
+        return this;
+    }
+
+    public LineOfCreditCommandWrapperBuilder openCollectionAccount(final Long lineOfCreditId, final Long clientId) {
+        this.clientId = clientId;
+        this.actionName = "OPENCOLLECTIONACCOUNT";
+        this.entityName = LineOfCreditApiConstants.LINE_OF_CREDIT;
+        this.entityId = lineOfCreditId;
+        this.href = "/v1/clients/" + clientId + "/creditlines/" + lineOfCreditId + "/collectionaccounts";
+        return this;
+    }
+
+    public LineOfCreditCommandWrapperBuilder allocateCollection(final Long lineOfCreditId, final Long clientId) {
+        this.clientId = clientId;
+        this.actionName = "ALLOCATECOLLECTION";
+        this.entityName = LineOfCreditApiConstants.LINE_OF_CREDIT;
+        this.entityId = lineOfCreditId;
+        this.href = "/v1/clients/" + clientId + "/creditlines/" + lineOfCreditId + "/allocatecollection";
+        return this;
+    }
+
+    public LineOfCreditCommandWrapperBuilder releaseCollection(final Long lineOfCreditId, final Long clientId) {
+        this.clientId = clientId;
+        this.actionName = "RELEASECOLLECTION";
+        this.entityName = LineOfCreditApiConstants.LINE_OF_CREDIT;
+        this.entityId = lineOfCreditId;
+        this.href = "/v1/clients/" + clientId + "/creditlines/" + lineOfCreditId + "/releasecollection";
+        return this;
+    }
+
     public LineOfCreditCommandWrapperBuilder withJson(final String json) {
         this.json = json;
         return this;
