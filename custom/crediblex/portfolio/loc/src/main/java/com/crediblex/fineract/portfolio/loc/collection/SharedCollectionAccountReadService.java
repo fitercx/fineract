@@ -1,5 +1,6 @@
 package com.crediblex.fineract.portfolio.loc.collection;
 
+import com.crediblex.fineract.portfolio.savings.collection.SharedCollectionLedger;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -22,6 +23,17 @@ public class SharedCollectionAccountReadService {
     }
 
     public record CollectionSummary(Long lineOfCreditId, boolean sharedCollectionEnabled, List<CollectionAccount> accounts) {
+    }
+
+    public record ReserveMovement(LocalDate valueDate, BigDecimal amount) {
+    }
+
+    /** {@code shared} is false for a drawdown that still has its own account. */
+    public record LoanReserveHistory(Long savingsAccountId, Long loanId, boolean shared, List<ReserveMovement> movements) {
+    }
+
+    /** {@code account} is null when the savings account is not shared. */
+    public record SharedAccount(Long savingsAccountId, boolean shared, Long clientId, Long lineOfCreditId, CollectionAccount account) {
     }
 
     private static final String ACCOUNTS_SQL = """
@@ -53,6 +65,7 @@ public class SharedCollectionAccountReadService {
             """;
 
     private final JdbcTemplate jdbcTemplate;
+    private final SharedCollectionLedger ledger;
 
     public CollectionSummary retrieve(final Long clientId, final Long lineOfCreditId) {
         final Boolean enabled = this.jdbcTemplate.queryForObject(
@@ -66,6 +79,33 @@ public class SharedCollectionAccountReadService {
                     rs.getString("buyer_name"), balance, reserved, balance.subtract(reserved), retrieveLoans(savingsId));
         }, lineOfCreditId, clientId);
         return new CollectionSummary(lineOfCreditId, Boolean.TRUE.equals(enabled), accounts);
+    }
+
+    public SharedAccount retrieveBySavingsAccount(final Long savingsId) {
+        return this.jdbcTemplate.query("""
+                SELECT loc.client_id, loc.id FROM m_loc_collection_account ca
+                JOIN m_line_of_credit loc ON loc.id = ca.line_of_credit_id WHERE ca.savings_account_id = ?
+                """, rs -> {
+            if (!rs.next()) {
+                return new SharedAccount(savingsId, false, null, null, null);
+            }
+            final Long clientId = rs.getLong(1);
+            final Long locId = rs.getLong(2);
+            final CollectionAccount account = retrieve(clientId, locId).accounts().stream()
+                    .filter(candidate -> candidate.savingsAccountId().equals(savingsId)).findFirst().orElseThrow();
+            return new SharedAccount(savingsId, true, clientId, locId, account);
+        }, savingsId);
+    }
+
+    /** Daily reserve movements of one loan, so a screen can work out what was free on any value date. */
+    public LoanReserveHistory retrieveLoanReserve(final Long savingsId, final Long loanId) {
+        final List<ReserveMovement> movements = this.jdbcTemplate.query("""
+                SELECT value_date, SUM(amount) AS amount FROM m_loc_collection_reserve
+                WHERE savings_account_id = ? AND loan_id = ? AND is_reversed = false
+                GROUP BY value_date ORDER BY value_date
+                """, (rs, row) -> new ReserveMovement(JdbcSupport.getLocalDate(rs, "value_date"), rs.getBigDecimal("amount")), savingsId,
+                loanId);
+        return new LoanReserveHistory(savingsId, loanId, this.ledger.isShared(savingsId), movements);
     }
 
     private List<LoanReserve> retrieveLoans(final Long savingsId) {

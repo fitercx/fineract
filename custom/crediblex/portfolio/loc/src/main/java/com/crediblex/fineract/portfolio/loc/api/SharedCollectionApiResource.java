@@ -43,6 +43,22 @@ public class SharedCollectionApiResource {
         return this.serializer.serialize(this.readService.retrieve(clientId, lineOfCreditId));
     }
 
+    @GET
+    @Path("collectionaccounts/{savingsAccountId}")
+    @Operation(summary = "Look up a savings account", description = "shared is false for an ordinary savings account.")
+    public String retrieveBySavingsAccount(@PathParam("savingsAccountId") final Long savingsAccountId) {
+        this.context.authenticatedUser().validateHasReadPermission(LineOfCreditApiConstants.LINE_OF_CREDIT);
+        return this.serializer.serialize(this.readService.retrieveBySavingsAccount(savingsAccountId));
+    }
+
+    @GET
+    @Path("collectionreserves/{savingsAccountId}/{loanId}")
+    @Operation(summary = "Reserve movements of one drawdown", description = "shared is false when the drawdown has its own account.")
+    public String retrieveLoanReserve(@PathParam("savingsAccountId") final Long savingsAccountId, @PathParam("loanId") final Long loanId) {
+        this.context.authenticatedUser().validateHasReadPermission(LineOfCreditApiConstants.LINE_OF_CREDIT);
+        return this.serializer.serialize(this.readService.retrieveLoanReserve(savingsAccountId, loanId));
+    }
+
     @POST
     @Path("{clientId}/creditlines/{lineOfCreditId}/setsharedcollection")
     @Operation(summary = "Turn shared collection on or off for new drawdowns")
