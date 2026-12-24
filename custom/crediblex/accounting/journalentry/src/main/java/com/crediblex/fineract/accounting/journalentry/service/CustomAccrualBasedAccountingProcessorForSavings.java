@@ -147,17 +147,21 @@ public class CustomAccrualBasedAccountingProcessorForSavings extends AccrualBase
             } else if (savingsTransactionDTO.getTransactionType().isDeposit() && !savingsTransactionDTO.isAccountTransfer()) {
                 // Normal deposits (not account transfers)
 
-                // LOC Activation: Skip journal entries entirely - handled elsewhere
-                if (savingsProductId != null && locAccountingHelper.isLOCActivationSavingsProduct(savingsProductId)) {
-                    log.info(
-                            "CustomAccrualBasedAccountingProcessorForSavings: LOC Activation savings product detected - Skipping journal entries for normal deposit");
+                // Factoring settlement can be the LAA activation account. Post Factoring cash-margin and
+                // repayment deposits before the LAA skip, otherwise sheet entries never reach the ledger.
+                if (locAccountingHelper.isFactoringLocSavingsAccount(savingsId)
+                        || (locAccountingHelper.isCashMarginPaymentType(paymentTypeId)
+                                && locAccountingHelper.isFactoringOnlyClientCashMarginAccount(savingsId))) {
+                    postFactoringDeposit(office, currencyCode, savingsId, transactionId, transactionDate, amount, paymentTypeId,
+                            isReversal);
                     processedTransactionIndices.add(i);
                     continue;
                 }
 
-                if (locAccountingHelper.isFactoringLocSavingsAccount(savingsId)) {
-                    postFactoringDeposit(office, currencyCode, savingsId, transactionId, transactionDate, amount, paymentTypeId,
-                            isReversal);
+                // LOC Activation: Skip journal entries entirely - handled elsewhere
+                if (savingsProductId != null && locAccountingHelper.isLOCActivationSavingsProduct(savingsProductId)) {
+                    log.info(
+                            "CustomAccrualBasedAccountingProcessorForSavings: LOC Activation savings product detected - Skipping journal entries for normal deposit");
                     processedTransactionIndices.add(i);
                     continue;
                 }

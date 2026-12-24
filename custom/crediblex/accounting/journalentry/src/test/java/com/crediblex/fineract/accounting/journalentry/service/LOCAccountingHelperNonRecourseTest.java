@@ -157,6 +157,42 @@ class LOCAccountingHelperNonRecourseTest {
     }
 
     @Test
+    void factoringOnlyClientCashMarginAccountIsDetected() {
+        when(jdbcTemplate.queryForObject(contains("m_savings_product"), eq(String.class), eq(11L))).thenReturn("CMSA");
+        when(jdbcTemplate.queryForList(contains("m_line_of_credit"), eq(String.class), eq(11L))).thenReturn(List.of(NON_RECOURSE));
+
+        assertTrue(locAccountingHelper.isFactoringOnlyClientCashMarginAccount(11L));
+    }
+
+    @Test
+    void mixedClientCashMarginAccountKeepsExistingMapping() {
+        when(jdbcTemplate.queryForObject(contains("m_savings_product"), eq(String.class), eq(12L))).thenReturn("CMSA");
+        when(jdbcTemplate.queryForList(contains("m_line_of_credit"), eq(String.class), eq(12L)))
+                .thenReturn(List.of(NON_RECOURSE, "RECEIVABLE", "PAYABLE"));
+        stubSavingsAccountTypes(List.of());
+
+        assertFalse(locAccountingHelper.isFactoringOnlyClientCashMarginAccount(12L));
+    }
+
+    @Test
+    void settlementSavingsIsNotTreatedAsClientCashMarginAccount() {
+        when(jdbcTemplate.queryForObject(contains("m_savings_product"), eq(String.class), eq(13L))).thenReturn("LAA");
+
+        assertFalse(locAccountingHelper.isFactoringOnlyClientCashMarginAccount(13L));
+    }
+
+    @Test
+    void cashMarginBalanceIncludesClientCashMarginSavings() {
+        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE))).thenReturn(1);
+        when(jdbcTemplate.queryForObject(contains("short_name"), eq(BigDecimal.class), eq(1), eq("210005"), eq(42L), eq(42L), eq("CMSA"),
+                eq(42L))).thenReturn(new BigDecimal("75.00"));
+
+        assertEquals(new BigDecimal("75.00"), locAccountingHelper.getOutstandingFactoringCashMarginForLoan(42L));
+        verify(jdbcTemplate).queryForObject(contains("short_name"), eq(BigDecimal.class), eq(1), eq("210005"), eq(42L), eq(42L),
+                eq("CMSA"), eq(42L));
+    }
+
+    @Test
     void savingsLookupFailurePropagates() {
         when(jdbcTemplate.queryForList(anyString(), eq(String.class), eq(7L), eq(7L)))
                 .thenThrow(new DataAccessResourceFailureException("db down"));

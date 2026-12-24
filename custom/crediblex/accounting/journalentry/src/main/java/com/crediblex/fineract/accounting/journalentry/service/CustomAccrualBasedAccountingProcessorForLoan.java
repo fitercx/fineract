@@ -503,8 +503,11 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
 
         if (overPaymentAmount != null && overPaymentAmount.compareTo(BigDecimal.ZERO) > 0) {
             totalDebitAmount = totalDebitAmount.add(overPaymentAmount);
-            GLAccount account = this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
-                    AccountingConstants.AccrualAccountsForLoan.OVERPAYMENT.getValue(), paymentTypeId);
+            GLAccount account = factoringOverpaymentAccount(loanId);
+            if (account == null) {
+                account = this.helper.getLinkedGLAccountForLoanProduct(loanProductId,
+                        AccountingConstants.AccrualAccountsForLoan.OVERPAYMENT.getValue(), paymentTypeId);
+            }
             if (accountMap.containsKey(account)) {
                 BigDecimal amount = accountMap.get(account).add(overPaymentAmount);
                 accountMap.put(account, amount);
@@ -1039,6 +1042,13 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
         this.helper.createCreditJournalEntryForLoan(office, currencyCode,
                 AccountingConstants.AccrualAccountsForLoan.INTEREST_ON_LOANS.getValue(), loanProductId, paymentTypeId, loanId,
                 transactionId, transactionDate, amount);
+    }
+
+    private GLAccount factoringOverpaymentAccount(final Long loanId) {
+        if (!locAccountingHelper.isFactoringLocLoan(loanId)) {
+            return null;
+        }
+        return locAccountingHelper.getFactoringPayableGLAccount();
     }
 
     private GLAccount resolveInterestReceivableAccount(final LoanDTO loanDTO, final Long loanProductId, final Long paymentTypeId) {
