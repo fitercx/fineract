@@ -248,6 +248,11 @@ public class CustomLoanApplicationWritePlatformServiceJpaRepositoryImpl extends 
             Map<String, Object> changes = this.loanAssembler.updateFrom(command, loan);
             // Validations (further validations which requires the assembling first)
             this.loanApplicationValidator.validateForModify(loan);
+            final BigDecimal principalForNetDisbursal = loan.getApprovedPrincipal() != null ? loan.getApprovedPrincipal()
+                    : loan.getProposedPrincipal();
+            if (principalForNetDisbursal != null) {
+                loan.adjustNetDisbursalAmount(principalForNetDisbursal);
+            }
             // TODO: check whether this is needed!
             loan = loanRepository.saveAndFlush(loan);
 
