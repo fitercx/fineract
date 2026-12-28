@@ -5,6 +5,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.crediblex.fineract.portfolio.loanaccount.util.InstallmentPenaltySyncUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -166,6 +167,89 @@ class CredXLoanChargePaidLpiScheduleTest {
         final Boolean mismatch = ReflectionTestUtils.invokeMethod(service, "hasRepaymentScheduleChargeMismatch", loan);
 
         assertThat(mismatch).isTrue();
+    }
+
+    @Test
+    void loan6145_waivingSomeLpiReopensTheLpiOnlyRowTheLpiJobHadEmptied() {
+        lpiJobEmptiesTheLpiOnlyRowOfLoan6145();
+
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan6145WaivedUpTo("2026-12-21"));
+
+        assertThat(charged(emi3)).isEqualByComparingTo("132.66");
+        assertThat(penaltyOutstanding(emi3)).isEqualByComparingTo("60.30");
+        assertThat(emi3.isObligationsMet()).isFalse();
+        assertThat(emi3.getObligationsMetOnDate()).isNull();
+        assertThat(emi1.isObligationsMet()).isTrue();
+        assertThat(emi1.getObligationsMetOnDate()).isEqualTo(LocalDate.of(2026, 11, 15));
+        assertThat(emi2.isObligationsMet()).isFalse();
+    }
+
+    @Test
+    void loan6145_waivingTheRemainingLpiCompletesTheLpiOnlyRowAgain() {
+        lpiJobEmptiesTheLpiOnlyRowOfLoan6145();
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan6145WaivedUpTo("2026-12-21"));
+        assertThat(emi3.isObligationsMet()).isFalse();
+
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan6145WaivedUpTo("2026-12-26"));
+
+        assertThat(penaltyOutstanding(emi3)).isEqualByComparingTo("0");
+        assertThat(emi3.isObligationsMet()).isTrue();
+        assertThat(emi3.getObligationsMetOnDate()).isEqualTo(LocalDate.of(2026, 11, 10));
+        assertThat(emi2.isObligationsMet()).isFalse();
+    }
+
+    @Test
+    void loan6145_singleRowRebuildAlsoReopensTheLpiOnlyRow() {
+        lpiJobEmptiesTheLpiOnlyRowOfLoan6145();
+
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesForSpecificInstallment", loan6145WaivedUpTo("2026-12-21"),
+                emi3);
+
+        assertThat(penaltyOutstanding(emi3)).isEqualByComparingTo("60.30");
+        assertThat(emi3.isObligationsMet()).isFalse();
+        assertThat(emi3.getObligationsMetOnDate()).isNull();
+    }
+
+    @Test
+    void emiSettledEarlyOnProRatedInterestStaysCompletedAfterRebuild() {
+        lpiJobEmptiesTheLpiOnlyRowOfLoan6145();
+        settle(emi1, "15000.00", "400.00", null);
+
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan6145WaivedUpTo("2026-12-21"));
+
+        assertThat(emi1.getTotalOutstanding(currency).getAmount()).isEqualByComparingTo("100.00");
+        assertThat(emi1.isObligationsMet()).isTrue();
+        assertThat(emi1.getObligationsMetOnDate()).isEqualTo(LocalDate.of(2026, 11, 15));
+    }
+
+    /**
+     * Production loan 000006145 (LMS-206): last EMI part-paid, LPI 15 - 26 Dec at 12.06. The LPI job moves the unpaid
+     * LPI of the LPI-only row onto the last EMI, which leaves that row empty and completed.
+     */
+    private void lpiJobEmptiesTheLpiOnlyRowOfLoan6145() {
+        emi1 = row(1, "2026-10-15", "2026-11-15", "15000.00", "500.00");
+        settle(emi1, "15000.00", "500.00", null);
+        emi1.checkIfRepaymentPeriodObligationsAreMet(LocalDate.of(2026, 11, 15), currency);
+        emi2 = row(2, "2026-11-15", "2026-12-15", "15000.00", "250.00");
+        settle(emi2, "323.88", "250.00", null);
+        emi3 = row(3, "2026-12-15", "2026-12-26", "0", "0");
+        final Loan loan = loan6145WaivedUpTo("2026-12-14");
+        ReflectionTestUtils.invokeMethod(service, "recalculateInstallmentChargesFromActiveLoanCharges", loan);
+
+        InstallmentPenaltySyncUtils.foldSpillPenaltyOntoLastEmi(loan, currency);
+
+        assertThat(charged(emi3)).isEqualByComparingTo("0");
+        assertThat(emi3.isObligationsMet()).isTrue();
+    }
+
+    private Loan loan6145WaivedUpTo(final String lastWaivedDate) {
+        final List<LoanCharge> charges = new ArrayList<>();
+        LocalDate day = LocalDate.of(2026, 12, 15);
+        for (int frequency = 1; frequency <= 12; frequency++, day = day.plusDays(1)) {
+            final boolean waived = !day.isAfter(LocalDate.parse(lastWaivedDate));
+            charges.add(lpi(emi2, day.toString(), "12.06", "0", waived ? "12.06" : "0", frequency));
+        }
+        return loan(charges, List.of());
     }
 
     /**

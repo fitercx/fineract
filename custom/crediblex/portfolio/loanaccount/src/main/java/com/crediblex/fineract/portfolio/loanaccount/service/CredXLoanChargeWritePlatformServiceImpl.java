@@ -2185,8 +2185,29 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         installment.updateChargePortion(totalFee, feeWaived, feeWrittenOff, totalPenalty, penaltyWaived, penaltyWrittenOff,
                 Money.zero(currency), Money.zero(currency), Money.zero(currency));
 
+        refreshCompletionAfterChargeRebuild(installment, currency);
+
         log.debug("Updated installment {} (due: {}) - Fee: {}, Penalty: {}", installment.getInstallmentNumber(), installment.getDueDate(),
                 totalFee, totalPenalty);
+    }
+
+    /**
+     * {@code updateChargePortion} sets amounts only. The LPI job can leave an LPI-only row empty and completed, and a
+     * rebuild then puts unpaid LPI back on it; repayment screens skip completed rows and quote too little (LMS-206).
+     * <p>
+     * Reopening looks at charges only, because an EMI settled early on pro-rated interest is completed with scheduled
+     * interest still outstanding. Completing is limited to LPI-only rows for the same reason.
+     */
+    private void refreshCompletionAfterChargeRebuild(final LoanRepaymentScheduleInstallment installment, final MonetaryCurrency currency) {
+        final Money chargesOutstanding = installment.getPenaltyChargesOutstanding(currency)
+                .plus(installment.getFeeChargesOutstanding(currency));
+        final boolean reopen = installment.isObligationsMet() && chargesOutstanding.isGreaterThanZero();
+        final boolean settledLpiOnlyRow = !installment.isObligationsMet() && installment.getPrincipal(currency).isZero()
+                && installment.getInterestCharged(currency).isZero() && installment.getPenaltyChargesCharged(currency).isGreaterThanZero()
+                && installment.getTotalOutstanding(currency).isZero();
+        if (reopen || settledLpiOnlyRow) {
+            installment.updateObligationsMet(currency, DateUtils.getBusinessLocalDate());
+        }
     }
 
     /**
@@ -2286,6 +2307,8 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         }
 
         PaidOverduePenaltyAttribution.apply(loan, charge -> resolveInstallmentNumberForOverdueCharge(charge, sortedInstallments));
+        // After the paid-LPI shift, which decides the final amount on each row.
+        loan.getRepaymentScheduleInstallments().forEach(installment -> refreshCompletionAfterChargeRebuild(installment, currency));
     }
 
     /**
