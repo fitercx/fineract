@@ -143,7 +143,7 @@ public class LineOfCreditStepDef extends AbstractStepDef {
                 .advancePercentage("100") // Updated to match payload example
                 .cashMarginType(1)
                 .cashMarginValue(10.5f)
-                .interestChargeTime(productType == 3 ? 2 : 1) // non-recourse charges interest post disbursement
+                .interestChargeTime(productType == 3 || productType == 4 ? 2 : 1) // full-disbursal types charge interest post disbursement
                 .loanOfficerId(null) // optional
                 .distributionPartner("Partner X")
                 .approvedBuyers(List.of(approvedBuyer)) // Added approved buyers as in payload

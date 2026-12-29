@@ -34,14 +34,17 @@ public interface LoanMonthlyAccrualJobAuditRepository extends JpaRepository<Loan
      * entries to be created and posted.
      *
      * <p>
-     * Accruals of Odoo-excluded LOC loans ({@link LocProductType#odooExcludedTypes()}) are excluded (not posted to Odoo
-     * yet). They stay {@code postedToOdoo = false} so a future backfill can pick them up.
+     * Accruals of Receivable Non-Recourse (Factoring) and Invoice Financing LOC loans are excluded (not posted to Odoo
+     * yet). They stay {@code postedToOdoo = false} so a future backfill can pick them up. This list is kept separate
+     * from {@link LocProductType#odooExcludedTypes()} because journal sync and monthly accrual posting are enabled per
+     * type independently.
      * </p>
      *
      * @return List of unposted accrual audit records
      */
     default List<LoanMonthlyAccrualJobAudit> findUnpostedAccruals() {
-        return findUnpostedAccrualsExcludingLocProductTypes(LocProductType.odooExcludedTypes());
+        return findUnpostedAccrualsExcludingLocProductTypes(
+                List.of(LocProductType.RECEIVABLE_NON_RECOURSE, LocProductType.RECEIVABLE_INVOICE_FINANCING));
     }
 
     @Query("""
