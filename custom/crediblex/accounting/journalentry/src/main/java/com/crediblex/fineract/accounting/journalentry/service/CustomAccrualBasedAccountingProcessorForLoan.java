@@ -87,8 +87,9 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
         // LOC Receivable: Post upfront interest and fee receivables with deferred income
         if (loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
             // 1. Upfront Interest Receivable -> Deferred Income
+            // Invoice Financing collects interest at maturity: it becomes receivable as it accrues, not upfront
             BigDecimal totalInterest = loanDTO.getTotalContractualInterest();
-            if (MathUtil.isGreaterThanZero(totalInterest)) {
+            if (MathUtil.isGreaterThanZero(totalInterest) && !isInvoiceFinancingLoan(loanDTO)) {
                 this.helper.createDebitJournalEntryForLoan(office, currencyCode,
                         AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), loanProductId, paymentTypeId, loanId,
                         transactionId, transactionDate, totalInterest);
@@ -527,11 +528,17 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                     entry.getKey());
         }
 
+        if (!writeOff && loanTransactionDTO.getTransactionType().isRepayment() && MathUtil.isGreaterThanZero(penaltiesAmount)
+                && isInvoiceFinancingLoan(loanDTO)) {
+            postOverdueInterestReceivablePair(loanDTO, loanTransactionDTO, office);
+        }
+
         // LOC Receivable: Recognize deferred income when interest/fees are actually repaid
         // Combine interest and fees to avoid multiple entries to the same Deferred Income account
         if (loanDTO instanceof CustomLoanDTO) {
             CustomLoanDTO customLoanDTO = (CustomLoanDTO) loanDTO;
-            if (customLoanDTO.isLocReceivable() && customLoanDTO.isPeriodicAccrualBasedAccountingEnabled() && !writeOff) {
+            if (customLoanDTO.isLocReceivable() && customLoanDTO.isPeriodicAccrualBasedAccountingEnabled() && !writeOff
+                    && !isInvoiceFinancingLoan(customLoanDTO)) {
 
                 // For LOC receivable: Only unwind deferred income for unaccrued interest (early payment scenario)
                 // Fees are NOT included in deferred income - they are installment fees handled through standard accrual
@@ -806,8 +813,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
 
     /**
      * Override parent's protected method to handle journal entries for accruals. For LOC receivable with periodic
-     * accrual, this unwinds deferred income instead of creating new receivables. For non-LOC loans, this delegates to
-     * the parent class logic.
+     * accrual, this unwinds deferred income instead of creating new receivables. Invoice Financing has no deferred
+     * income, so its accruals raise the receivable. For non-LOC loans, this delegates to the parent class logic.
      */
     @Override
     protected void createJournalEntriesForAccruals(final LoanDTO loanDTOSuper, final LoanTransactionDTO loanTransactionDTO,
@@ -816,6 +823,8 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
 
         if (loanDTO != null && loanDTO.isFactorRateEnabled()) {
             createFactorRateAccrualEntries(loanDTO, loanTransactionDTO, office);
+        } else if (isInvoiceFinancingLoan(loanDTO)) {
+            createInvoiceFinancingAccrualEntries(loanDTO, loanTransactionDTO, office);
         } else if (loanDTO != null && loanDTO.isLocReceivable() && loanDTO.isPeriodicAccrualBasedAccountingEnabled()) {
             // For LOC receivable periodic loans, unwind deferred income instead of creating new receivables
             unwindDeferredIncomeForAccrual(loanDTO, loanTransactionDTO, office);
@@ -944,6 +953,60 @@ public class CustomAccrualBasedAccountingProcessorForLoan extends AccrualBasedAc
                 this.helper.createCreditJournalEntryForLoan(office, currencyCode, loanId, transactionId, transactionDate, taxAmount, vat);
             }
         }
+    }
+
+    private boolean isInvoiceFinancingLoan(final LoanDTO loanDTO) {
+        return loanDTO instanceof CustomLoanDTO customLoanDTO && customLoanDTO.isLocReceivable()
+                && customLoanDTO.isPeriodicAccrualBasedAccountingEnabled()
+                && locAccountingHelper.isInvoiceFinancingLocLoan(loanDTO.getLoanId());
+    }
+
+    /**
+     * Invoice Financing accrual: DR Interest Receivable (100035) / CR Interest Income (300008), swapped for an accrual
+     * adjustment. Income is looked up by GL code because the product mapping for interest income is a different
+     * account. As for other receivable LOC loans only interest is accrued; LPI is recognised when it is paid.
+     */
+    private void createInvoiceFinancingAccrualEntries(final LoanDTO loanDTO, final LoanTransactionDTO loanTransactionDTO,
+            final Office office) {
+        final BigDecimal interest = loanTransactionDTO.getInterest();
+        if (!MathUtil.isGreaterThanZero(interest)) {
+            return;
+        }
+        final GLAccount interestReceivable = this.helper.getLinkedGLAccountForLoanProduct(loanDTO.getLoanProductId(),
+                AccountingConstants.AccrualAccountsForLoan.INTEREST_RECEIVABLE.getValue(), loanTransactionDTO.getPaymentTypeId());
+        final GLAccount interestIncome = locAccountingHelper.getInvoiceFinancingInterestIncomeGLAccount();
+        if (interestIncome == null) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.invoice.financing.interest.income.gl.missing",
+                    "GL account " + LOCAccountingHelper.INVOICE_FINANCING_INTEREST_INCOME_GL_CODE
+                            + " is not configured; cannot post Invoice Financing accrual for loan " + loanDTO.getLoanId(),
+                    loanDTO.getLoanId(), LOCAccountingHelper.INVOICE_FINANCING_INTEREST_INCOME_GL_CODE);
+        }
+        final boolean adjustment = loanTransactionDTO.getTransactionType().isAccrualAdjustment();
+        final GLAccount debit = adjustment ? interestIncome : interestReceivable;
+        final GLAccount credit = adjustment ? interestReceivable : interestIncome;
+        this.helper.createDebitJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanDTO.getLoanId(),
+                loanTransactionDTO.getTransactionId(), loanTransactionDTO.getTransactionDate(), interest, debit);
+        this.helper.createCreditJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanDTO.getLoanId(),
+                loanTransactionDTO.getTransactionId(), loanTransactionDTO.getTransactionDate(), interest, credit);
+    }
+
+    /**
+     * Finance books LPI on an Invoice Financing late closure as raised and settled in the same entry: DR and CR Over
+     * Due Interest Charge Receivable (100030). The income itself is credited to 300014 with the repayment.
+     */
+    private void postOverdueInterestReceivablePair(final LoanDTO loanDTO, final LoanTransactionDTO loanTransactionDTO,
+            final Office office) {
+        final Long loanId = loanDTO.getLoanId();
+        final GLAccount overdueReceivable = locAccountingHelper.getOverdueInterestReceivableGLAccount();
+        if (overdueReceivable == null) {
+            log.warn("GL {} not found. Overdue interest receivable pair skipped for Invoice Financing loan {}",
+                    LOCAccountingHelper.OVERDUE_INTEREST_RECEIVABLE_GL_CODE, loanId);
+            return;
+        }
+        this.helper.createDebitJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanId, loanTransactionDTO.getTransactionId(),
+                loanTransactionDTO.getTransactionDate(), loanTransactionDTO.getPenalties(), overdueReceivable);
+        this.helper.createCreditJournalEntryForLoan(office, loanDTO.getCurrencyCode(), loanId, loanTransactionDTO.getTransactionId(),
+                loanTransactionDTO.getTransactionDate(), loanTransactionDTO.getPenalties(), overdueReceivable);
     }
 
     /**

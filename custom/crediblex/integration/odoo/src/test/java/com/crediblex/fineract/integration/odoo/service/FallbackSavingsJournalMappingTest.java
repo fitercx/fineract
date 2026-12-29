@@ -64,8 +64,8 @@ class FallbackSavingsJournalMappingTest {
     @Test
     void fallbackLabelsNameClientEventDateAndAccount() {
         assertEquals("Acme LLC - Fallback Deposit 2026-12-18 - Savings 000007729",
-                OdooJournalLineLabelBuilder.buildFallbackSavings("Acme LLC", DEPOSIT, LocalDate.of(2026, 12, 18), "000007729"));
+                OdooJournalLineLabelBuilder.buildSavings("Acme LLC", DEPOSIT, LocalDate.of(2026, 12, 18), "000007729"));
         assertEquals("Fallback Withdrawal 2026-12-18",
-                OdooJournalLineLabelBuilder.buildFallbackSavings(null, WITHDRAWAL, LocalDate.of(2026, 12, 18), null));
+                OdooJournalLineLabelBuilder.buildSavings(null, WITHDRAWAL, LocalDate.of(2026, 12, 18), null));
     }
 }

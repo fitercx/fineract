@@ -67,7 +67,7 @@ class LocProductTypeTest {
         assertTrue(LocProductType.RECEIVABLE_INVOICE_FINANCING.isReceivableInvoiceFinancing());
         assertTrue(LocProductType.RECEIVABLE_INVOICE_FINANCING.isReceivableFamily());
         assertTrue(LocProductType.RECEIVABLE_INVOICE_FINANCING.isFullDisbursalReceivable());
-        assertTrue(LocProductType.RECEIVABLE_INVOICE_FINANCING.isExcludedFromOdoo());
+        assertFalse(LocProductType.RECEIVABLE_INVOICE_FINANCING.isExcludedFromOdoo());
         assertFalse(LocProductType.RECEIVABLE_INVOICE_FINANCING.isReceivable());
         assertFalse(LocProductType.RECEIVABLE_INVOICE_FINANCING.isShortDisbursed());
         assertFalse(LocProductType.RECEIVABLE_INVOICE_FINANCING.isReceivableNonRecourse());
@@ -90,7 +90,6 @@ class LocProductTypeTest {
                 LocProductType.receivableFamilyTypes());
         assertEquals(List.of(LocProductType.RECEIVABLE_NON_RECOURSE, LocProductType.RECEIVABLE_INVOICE_FINANCING),
                 LocProductType.fullDisbursalReceivableTypes());
-        assertEquals(List.of(LocProductType.RECEIVABLE_NON_RECOURSE, LocProductType.RECEIVABLE_INVOICE_FINANCING),
-                LocProductType.odooExcludedTypes());
+        assertEquals(List.of(LocProductType.RECEIVABLE_NON_RECOURSE), LocProductType.odooExcludedTypes());
     }
 }

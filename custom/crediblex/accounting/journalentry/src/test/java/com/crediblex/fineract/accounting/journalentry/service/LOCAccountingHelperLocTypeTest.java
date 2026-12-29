@@ -54,14 +54,14 @@ class LOCAccountingHelperLocTypeTest {
 
     @Test
     void loanOnOdooExcludedLocIsDetected() {
-        stubLoanTypeCount(1);
+        stubOdooExcludedCount(1);
 
         assertTrue(locAccountingHelper.isOdooExcludedLocLoan(42L));
     }
 
     @Test
     void loanOnOtherLocIsNotOdooExcluded() {
-        stubLoanTypeCount(0);
+        stubOdooExcludedCount(0);
 
         assertFalse(locAccountingHelper.isOdooExcludedLocLoan(42L));
     }
@@ -84,7 +84,7 @@ class LOCAccountingHelperLocTypeTest {
     void loanQueryFiltersOnEveryTypeOfTheGroup() {
         stubLoanTypeCount(1);
 
-        locAccountingHelper.isOdooExcludedLocLoan(42L);
+        locAccountingHelper.isFullDisbursalLocLoan(42L);
 
         verify(jdbcTemplate).queryForObject(contains("loc.product_type IN (?, ?)"), eq(Integer.class), eq(42L), eq(NON_RECOURSE),
                 eq(INVOICE_FINANCING));
@@ -100,6 +100,8 @@ class LOCAccountingHelperLocTypeTest {
     void loanLookupFailurePropagates() {
         when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE), eq(INVOICE_FINANCING)))
                 .thenThrow(new DataAccessResourceFailureException("db down"));
+        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE)))
+                .thenThrow(new DataAccessResourceFailureException("db down"));
 
         assertThrows(DataAccessResourceFailureException.class, () -> locAccountingHelper.isOdooExcludedLocLoan(42L));
         assertThrows(DataAccessResourceFailureException.class, () -> locAccountingHelper.isFullDisbursalLocLoan(42L));
@@ -113,17 +115,17 @@ class LOCAccountingHelperLocTypeTest {
     }
 
     @Test
-    void accountServingOnlyInvoiceFinancingIsExcluded() {
+    void accountServingOnlyInvoiceFinancingIsNotExcluded() {
         stubSavingsAccountTypes(List.of(INVOICE_FINANCING));
 
-        assertTrue(locAccountingHelper.isOdooExcludedLocSavingsAccount(7L));
+        assertFalse(locAccountingHelper.isOdooExcludedLocSavingsAccount(7L));
     }
 
     @Test
-    void accountSharedByNonRecourseAndInvoiceFinancingIsExcluded() {
+    void accountSharedByNonRecourseAndInvoiceFinancingIsNotExcluded() {
         stubSavingsAccountTypes(List.of(NON_RECOURSE, INVOICE_FINANCING));
 
-        assertTrue(locAccountingHelper.isOdooExcludedLocSavingsAccount(7L));
+        assertFalse(locAccountingHelper.isOdooExcludedLocSavingsAccount(7L));
     }
 
     @Test
@@ -164,6 +166,10 @@ class LOCAccountingHelperLocTypeTest {
                 .thenThrow(new DataAccessResourceFailureException("db down"));
 
         assertThrows(DataAccessResourceFailureException.class, () -> locAccountingHelper.isOdooExcludedLocSavingsAccount(7L));
+    }
+
+    private void stubOdooExcludedCount(int count) {
+        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L), eq(NON_RECOURSE))).thenReturn(count);
     }
 
     private void stubLoanTypeCount(int count) {

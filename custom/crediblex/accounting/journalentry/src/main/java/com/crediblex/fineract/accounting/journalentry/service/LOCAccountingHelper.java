@@ -23,6 +23,7 @@ import com.crediblex.fineract.portfolio.loc.data.LocProductType;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.fineract.accounting.glaccount.domain.GLAccount;
@@ -46,6 +47,7 @@ public class LOCAccountingHelper {
     public static final String LOC_ACTIVATION_PRODUCT_SHORT_NAME = "LAA";
     public static final String RBF_PRODUCT_SHORT_NAME = "RBF";
     public static final String FALLBACK_SAVINGS_PRODUCT_SHORT_NAME = "FBSA";
+    public static final String CASH_MARGIN_PRODUCT_SHORT_NAME = "CMSA";
 
     // LOC Product External IDs
     public static final String LOC_RECEIVABLE_PRODUCT_EXTERNAL_ID = "LOC_INVOICE_DISCOUNTING";
@@ -75,6 +77,11 @@ public class LOCAccountingHelper {
     public static final String LOC_LPI_INCOME_GL_CODE = "300017"; // Over Due Interest - LPI - Payable Financing
     public static final String LOC_RECEIVABLE_LPI_INCOME_GL_CODE = "300014"; // Over Due Interest - LPI - Invoice
                                                                              // Discounting
+    // Over Due Interest Charge Receivable
+    public static final String OVERDUE_INTEREST_RECEIVABLE_GL_CODE = "100030";
+    // Interest Income - Invoice Discounting - Receivable. Finance's Invoice Financing sheet credits this account;
+    // the product mapping for interest income is a different GL, so Invoice Financing looks this code up directly.
+    public static final String INVOICE_FINANCING_INTEREST_INCOME_GL_CODE = "300008";
     public static final String LOC_RECEIVABLE_LOAN_PAYABLE_GL_CODE = "200041";
     public static final String LOC_RECEIVABLE_UNEARNED_INTEREST_REFUND_GL_CODE = "100001";
     public static final String LOC_RECEIVABLE_DEFERRED_INTEREST_GL_CODE = "200084";
@@ -329,6 +336,24 @@ public class LOCAccountingHelper {
      */
     public GLAccount getReceivableLOCLPIIncomeGLAccount() {
         return findGlAccountByCode(LOC_RECEIVABLE_LPI_INCOME_GL_CODE);
+    }
+
+    /**
+     * Get GL 100030 (Over Due Interest Charge Receivable), raised and settled on Invoice Financing late closure.
+     *
+     * @return The GLAccount for overdue interest receivable, or null if not found
+     */
+    public GLAccount getOverdueInterestReceivableGLAccount() {
+        return findGlAccountByCode(OVERDUE_INTEREST_RECEIVABLE_GL_CODE);
+    }
+
+    /**
+     * Get GL 300008 (Interest Income - Invoice Discounting - Receivable) credited by Invoice Financing accruals.
+     *
+     * @return The GLAccount for Invoice Financing interest income, or null if not found
+     */
+    public GLAccount getInvoiceFinancingInterestIncomeGLAccount() {
+        return findGlAccountByCode(INVOICE_FINANCING_INTEREST_INCOME_GL_CODE);
     }
 
     /**
@@ -660,6 +685,94 @@ public class LOCAccountingHelper {
         return isLocLoanOfType(loanId, LocProductType.fullDisbursalReceivableTypes());
     }
 
+    /**
+     * Check if the loan is a drawdown on an Invoice Financing LOC: interest is accrued over the term and collected at
+     * maturity, so nothing is deferred at disbursement. Lookup failures propagate.
+     *
+     * @param loanId
+     *            The loan ID
+     * @return true if the loan's LOC is RECEIVABLE_INVOICE_FINANCING
+     */
+    public boolean isInvoiceFinancingLocLoan(Long loanId) {
+        return isLocLoanOfType(loanId, List.of(LocProductType.RECEIVABLE_INVOICE_FINANCING));
+    }
+
+    /**
+     * Check if the savings account belongs exclusively to Invoice Financing LOCs. An account shared with another LOC
+     * type or with a plain loan is not. Lookup failures propagate.
+     *
+     * @param savingsAccountId
+     *            The savings account ID
+     * @return true if the savings account only serves RECEIVABLE_INVOICE_FINANCING LOCs
+     */
+    public boolean isInvoiceFinancingLocSavingsAccount(Long savingsAccountId) {
+        return containsOnlyInvoiceFinancing(findLocTypesOfSavingsAccount(savingsAccountId));
+    }
+
+    /**
+     * Cash Margin savings (CMSA) belongs to the client, not to one LOC. It follows Invoice Financing only when every
+     * LOC of that client is Invoice Financing; a mixed client keeps the CMSA product mapping.
+     *
+     * @param savingsAccountId
+     *            The savings account ID
+     * @return true if it is the Cash Margin account of an Invoice Financing only client
+     */
+    public boolean isInvoiceFinancingCashMarginAccount(Long savingsAccountId) {
+        if (savingsAccountId == null) {
+            return false;
+        }
+        final String sql = """
+                SELECT DISTINCT loc.product_type FROM m_savings_account sa
+                JOIN m_savings_product sp ON sp.id = sa.product_id
+                JOIN m_line_of_credit loc ON loc.client_id = sa.client_id
+                WHERE sa.id = ? AND sp.short_name = ?
+                """;
+        return containsOnlyInvoiceFinancing(jdbcTemplate.queryForList(sql, String.class, savingsAccountId, CASH_MARGIN_PRODUCT_SHORT_NAME));
+    }
+
+    /**
+     * Classify a deposit or withdrawal (not an account transfer) on an Invoice Financing savings account. Used for both
+     * the journal entries and the Odoo event, so the two always agree.
+     *
+     * @return the event, or empty when the transaction is not an Invoice Financing one or funds / pays the LOC
+     *         activation fee, which keeps its own accounting
+     */
+    public Optional<InvoiceFinancingSavingsEvent> resolveInvoiceFinancingSavingsEvent(Long savingsAccountId, Long savingsProductId,
+            Long paymentTypeId, boolean deposit) {
+        final boolean servesInvoiceFinancing = isInvoiceFinancingLocSavingsAccount(savingsAccountId);
+        if ((servesInvoiceFinancing && isCashMarginPaymentType(paymentTypeId)) || isInvoiceFinancingCashMarginAccount(savingsAccountId)) {
+            return Optional
+                    .of(deposit ? InvoiceFinancingSavingsEvent.CASH_MARGIN_RECEIVED : InvoiceFinancingSavingsEvent.CASH_MARGIN_RETURNED);
+        }
+        if (!servesInvoiceFinancing) {
+            return Optional.empty();
+        }
+        // The settlement account can be the activation account: until a drawdown is linked, its money is the activation
+        // fee
+        if (isLOCActivationSavingsProduct(savingsProductId)
+                && (isProcessingFeePaymentType(paymentTypeId) || !hasLinkedLoan(savingsAccountId))) {
+            return Optional.empty();
+        }
+        if (deposit) {
+            return Optional.of(InvoiceFinancingSavingsEvent.DEPOSIT);
+        }
+        return Optional.of(isDisbursementOfInvoicePaymentType(paymentTypeId) ? InvoiceFinancingSavingsEvent.PAYOUT
+                : InvoiceFinancingSavingsEvent.REFUND);
+    }
+
+    private boolean hasLinkedLoan(Long savingsAccountId) {
+        final String sql = """
+                SELECT COUNT(*) FROM m_portfolio_account_associations
+                WHERE linked_savings_account_id = ? AND association_type_enum = 1 AND loan_account_id IS NOT NULL
+                """;
+        final Integer count = jdbcTemplate.queryForObject(sql, Integer.class, savingsAccountId);
+        return count != null && count > 0;
+    }
+
+    private static boolean containsOnlyInvoiceFinancing(List<String> locTypes) {
+        return !locTypes.isEmpty() && locTypes.stream().allMatch(LocProductType.RECEIVABLE_INVOICE_FINANCING.name()::equals);
+    }
+
     private boolean isLocLoanOfType(Long loanId, List<LocProductType> productTypes) {
         if (loanId == null || productTypes.isEmpty()) {
             return false;
@@ -690,10 +803,20 @@ public class LOCAccountingHelper {
      * @return true if the savings account only serves Odoo-excluded LOCs
      */
     public boolean isOdooExcludedLocSavingsAccount(Long savingsAccountId) {
+        final List<String> types = findLocTypesOfSavingsAccount(savingsAccountId);
+        final List<String> excludedTypeNames = LocProductType.odooExcludedTypes().stream().map(LocProductType::name).toList();
+        return !types.isEmpty() && excludedTypeNames.containsAll(types);
+    }
+
+    /**
+     * LOC types that use the savings account for settlement or through an associated loan; a loan without a LOC is
+     * reported as {@code NONE}.
+     */
+    private List<String> findLocTypesOfSavingsAccount(Long savingsAccountId) {
         if (savingsAccountId == null) {
-            return false;
+            return List.of();
         }
-        String sql = """
+        final String sql = """
                 SELECT loc.product_type FROM m_line_of_credit loc
                 WHERE loc.settlement_savings_account_id = ?
                 UNION
@@ -702,9 +825,7 @@ public class LOCAccountingHelper {
                 LEFT JOIN m_line_of_credit loc ON loc.id = mlcp.line_of_credit_id
                 WHERE paa.linked_savings_account_id = ? AND paa.loan_account_id IS NOT NULL
                 """;
-        List<String> types = jdbcTemplate.queryForList(sql, String.class, savingsAccountId, savingsAccountId);
-        final List<String> excludedTypeNames = LocProductType.odooExcludedTypes().stream().map(LocProductType::name).toList();
-        return !types.isEmpty() && excludedTypeNames.containsAll(types);
+        return jdbcTemplate.queryForList(sql, String.class, savingsAccountId, savingsAccountId);
     }
 
     /**

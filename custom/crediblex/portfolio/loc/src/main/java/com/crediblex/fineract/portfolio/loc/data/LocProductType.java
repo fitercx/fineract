@@ -98,7 +98,7 @@ public enum LocProductType {
      * Journal entries of loans on these LOC types are not posted to Odoo (yet).
      */
     public boolean isExcludedFromOdoo() {
-        return isReceivableNonRecourse() || isReceivableInvoiceFinancing();
+        return isReceivableNonRecourse();
     }
 
     public static List<LocProductType> receivableFamilyTypes() {

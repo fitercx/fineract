@@ -73,21 +73,23 @@ public final class OdooJournalLineLabelBuilder {
     }
 
     /**
-     * Label for Fallback savings (FBSA) moves, which have no loan. Format:
-     * {@code [Client Name] - Fallback Deposit|Fallback Withdrawal [Date] - Savings [account no]}. Missing segments are
-     * omitted.
+     * Label for savings moves that have no loan: Fallback savings (FBSA) and Invoice Financing cash margin. Format:
+     * {@code [Client Name] - [Event] [Date] - Savings [account no]}, where the event is e.g. Fallback Deposit or Cash
+     * Margin Return. Missing segments are omitted.
      */
-    public static String buildFallbackSavings(String clientName, String businessEventType, LocalDate transactionDate,
-            String savingsAccountNo) {
+    public static String buildSavings(String clientName, String businessEventType, LocalDate transactionDate, String savingsAccountNo) {
         List<String> parts = new ArrayList<>();
 
         if (isPresent(clientName)) {
             parts.add(clientName.trim());
         }
 
-        String eventLabel = JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType)
-                ? "Fallback Withdrawal"
-                : "Fallback Deposit";
+        String eventLabel = switch (businessEventType) {
+            case JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT -> "Fallback Withdrawal";
+            case JournalEntryOdooTrackingService.INVOICE_FINANCING_CASH_MARGIN_DEPOSIT_EVENT -> "Cash Margin Deposit";
+            case JournalEntryOdooTrackingService.INVOICE_FINANCING_CASH_MARGIN_RETURN_EVENT -> "Cash Margin Return";
+            default -> "Fallback Deposit";
+        };
         parts.add(transactionDate != null ? eventLabel + " " + DATE_FORMAT.format(transactionDate) : eventLabel);
 
         if (isPresent(savingsAccountNo)) {

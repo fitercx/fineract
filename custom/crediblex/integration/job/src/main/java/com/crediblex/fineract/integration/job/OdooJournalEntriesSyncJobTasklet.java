@@ -90,6 +90,8 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     // Finance: debit Deferred Interest Income (200084), not Interest Receivable (100035)
     private static final String RF_INTEREST_INCOME_GL_CODE = "300008";
     private static final String RF_DEFERRED_INTEREST_INCOME_GL_CODE = "200084";
+    // Invoice Financing shares the RF product but defers nothing, so its accruals debit Interest Receivable
+    private static final String INVOICE_FINANCING_INTEREST_RECEIVABLE_GL_CODE = "100035";
 
     private static final String CASH_MARGIN_EVENT = "SAVINGS_DEPOSIT_TO_CASH_MARGIN";
     private static final String ODOO_ACCRUAL_JOURNAL_CODE = "ACCR";
@@ -225,8 +227,8 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
             }
 
             // Entries without loan ID: SAVINGS_DEPOSIT_TO_CASH_MARGIN entries are posted as one group, Fallback
-            // savings (FBSA) entries as one group per savings transaction. Any other entry without a loan stays
-            // pending.
+            // savings (FBSA) and Invoice Financing cash margin entries as one group per savings transaction. Any other
+            // entry without a loan stays pending.
             List<JournalEntryOdooSync> cashMarginEntries = entriesWithoutLoanId.stream()
                     .filter(entry -> CASH_MARGIN_EVENT.equals(entry.getBusinessEventType())).collect(Collectors.toList());
 
@@ -234,7 +236,7 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
             if (!cashMarginEntries.isEmpty()) {
                 noLoanGroups.add(cashMarginEntries);
             }
-            noLoanGroups.addAll(groupFallbackSavingsEntriesByTransaction(entriesWithoutLoanId));
+            noLoanGroups.addAll(groupSavingsEntriesByTransaction(entriesWithoutLoanId));
 
             for (List<JournalEntryOdooSync> group : noLoanGroups) {
                 EntryProcessingResult result = processNoLoanGroup(group.get(0).getBusinessEventType(), group, failedEntryDetails);
@@ -261,14 +263,14 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     }
 
     /**
-     * Fallback savings (FBSA) entries grouped per savings transaction, so each Fineract transaction becomes its own
-     * balanced Odoo move. Rows tagged before the FBSA events existed (SAVINGS_DEPOSIT / SAVINGS_WITHDRAWAL) are not
-     * selected; finance posted those manually.
+     * Fallback savings (FBSA) and Invoice Financing cash margin entries grouped per savings transaction, so each
+     * Fineract transaction becomes its own balanced Odoo move. Rows tagged before the FBSA events existed
+     * (SAVINGS_DEPOSIT / SAVINGS_WITHDRAWAL) are not selected; finance posted those manually.
      */
-    static List<List<JournalEntryOdooSync>> groupFallbackSavingsEntriesByTransaction(List<JournalEntryOdooSync> entriesWithoutLoanId) {
+    static List<List<JournalEntryOdooSync>> groupSavingsEntriesByTransaction(List<JournalEntryOdooSync> entriesWithoutLoanId) {
         Map<Long, List<JournalEntryOdooSync>> byTransaction = new LinkedHashMap<>();
         for (JournalEntryOdooSync entry : entriesWithoutLoanId) {
-            if (!JournalEntryOdooTrackingService.isFallbackSavingsEvent(entry.getBusinessEventType())
+            if (!JournalEntryOdooTrackingService.isPostedPerSavingsTransaction(entry.getBusinessEventType())
                     || entry.getJournalEntry().getSavingsTransactionId() == null) {
                 continue;
             }
@@ -326,9 +328,9 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
     }
 
     /**
-     * Entries of Odoo-excluded LOC types (Non-Recourse, Invoice Financing) are not posted to Odoo yet. Tracking records
-     * are not created for them, this guards against rows created before that rule existed. They are left pending (not
-     * marked posted or failed). A loan whose LOC type cannot be checked is skipped too and retried on the next run.
+     * Entries of Odoo-excluded LOC types (Non-Recourse) are not posted to Odoo yet. Tracking records are not created
+     * for them, this guards against rows created before that rule existed. They are left pending (not marked posted or
+     * failed). A loan whose LOC type cannot be checked is skipped too and retried on the next run.
      */
     private List<JournalEntryOdooSync> excludeOdooExcludedLocEntries(List<JournalEntryOdooSync> pendingEntries) {
         Map<Long, Boolean> excludeByLoanId = new HashMap<>();
@@ -396,7 +398,7 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
 
                     // Get GL codes based on product type
                     String interestIncomeGlCode = getInterestIncomeGlCodeForProduct(productShortName);
-                    String accrualDebitGlCode = getAccrualDebitGlCodeForProduct(productShortName);
+                    String accrualDebitGlCode = getAccrualDebitGlCode(accrualAudit.getLoanId(), productShortName);
 
                     log.info("Processing accrual for Loan ID: {}, Product: {}, using GL codes: Income(CR)={}, Debit={}",
                             accrualAudit.getLoanId(), productShortName, interestIncomeGlCode, accrualDebitGlCode);
@@ -454,6 +456,13 @@ public class OdooJournalEntriesSyncJobTasklet implements Tasklet {
                 yield RBF_INTEREST_INCOME_GL_CODE;
             }
         };
+    }
+
+    String getAccrualDebitGlCode(Long loanId, String productShortName) {
+        if (RF_PRODUCT_SHORT_NAME.equals(productShortName) && locAccountingHelper.isInvoiceFinancingLocLoan(loanId)) {
+            return INVOICE_FINANCING_INTEREST_RECEIVABLE_GL_CODE;
+        }
+        return getAccrualDebitGlCodeForProduct(productShortName);
     }
 
     /**
