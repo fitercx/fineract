@@ -39,14 +39,27 @@ class OdooFallbackSavingsGroupingTest {
         JournalEntryOdooSync withdrawalCredit = sync(4L, 502L, JournalEntryOdooTrackingService.FALLBACK_SAVINGS_WITHDRAWAL_EVENT);
 
         List<List<JournalEntryOdooSync>> groups = OdooJournalEntriesSyncJobTasklet
-                .groupFallbackSavingsEntriesByTransaction(List.of(depositDebit, withdrawalDebit, depositCredit, withdrawalCredit));
+                .groupSavingsEntriesByTransaction(List.of(depositDebit, withdrawalDebit, depositCredit, withdrawalCredit));
 
         assertEquals(List.of(List.of(depositDebit, depositCredit), List.of(withdrawalDebit, withdrawalCredit)), groups);
     }
 
     @Test
+    void invoiceFinancingCashMarginIsGroupedPerSavingsTransaction() {
+        JournalEntryOdooSync depositDebit = sync(1L, 601L, JournalEntryOdooTrackingService.INVOICE_FINANCING_CASH_MARGIN_DEPOSIT_EVENT);
+        JournalEntryOdooSync depositCredit = sync(2L, 601L, JournalEntryOdooTrackingService.INVOICE_FINANCING_CASH_MARGIN_DEPOSIT_EVENT);
+        JournalEntryOdooSync returnDebit = sync(3L, 602L, JournalEntryOdooTrackingService.INVOICE_FINANCING_CASH_MARGIN_RETURN_EVENT);
+        JournalEntryOdooSync returnCredit = sync(4L, 602L, JournalEntryOdooTrackingService.INVOICE_FINANCING_CASH_MARGIN_RETURN_EVENT);
+
+        List<List<JournalEntryOdooSync>> groups = OdooJournalEntriesSyncJobTasklet
+                .groupSavingsEntriesByTransaction(List.of(depositDebit, depositCredit, returnDebit, returnCredit));
+
+        assertEquals(List.of(List.of(depositDebit, depositCredit), List.of(returnDebit, returnCredit)), groups);
+    }
+
+    @Test
     void rowsTaggedBeforeFallbackEventsAreNotPickedUp() {
-        List<List<JournalEntryOdooSync>> groups = OdooJournalEntriesSyncJobTasklet.groupFallbackSavingsEntriesByTransaction(List.of(
+        List<List<JournalEntryOdooSync>> groups = OdooJournalEntriesSyncJobTasklet.groupSavingsEntriesByTransaction(List.of(
                 sync(5L, 503L, "SAVINGS_DEPOSIT"), sync(6L, 504L, "SAVINGS_WITHDRAWAL"), sync(7L, 505L, "SAVINGS_DEPOSIT_TO_CASH_MARGIN")));
 
         assertTrue(groups.isEmpty());

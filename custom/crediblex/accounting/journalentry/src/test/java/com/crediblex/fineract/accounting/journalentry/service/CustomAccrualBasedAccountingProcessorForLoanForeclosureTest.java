@@ -131,8 +131,8 @@ class CustomAccrualBasedAccountingProcessorForLoanForeclosureTest {
     }
 
     @Test
-    void nonRecourseForeclosurePostsUnearnedPairWithoutRefund() {
-        when(locAccountingHelper.isNonRecourseLocLoan(LOAN_ID)).thenReturn(true);
+    void fullDisbursalForeclosurePostsUnearnedPairWithoutRefund() {
+        when(locAccountingHelper.isFullDisbursalLocLoan(LOAN_ID)).thenReturn(true);
 
         processor.postForeclosureRefundGroups(receivableLoan(repayment(false)));
 

@@ -191,6 +191,11 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
             return findFallbackSavingsJournalCodeForGlCode(glCode, businessEventType);
         }
 
+        // Invoice Financing cash margin is routed by business event alone: 100062 is also used by deposits and refunds
+        if (JournalEntryOdooTrackingService.isInvoiceFinancingCashMarginEvent(businessEventType)) {
+            return Set.of("100062", "210002").contains(glCode) ? "BNK7" : null;
+        }
+
         // Determine the product type based on loan ID using LOCAccountingHelper
         String productExternalId = locAccountingHelper.getLoanProductExternalIdByLoanId(loanId);
         String productShortName = locAccountingHelper.getLoanProductShortNameByLoanId(loanId);
@@ -355,7 +360,7 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
             return "BNK6";
         }
 
-        if ("EARLY_CLOSURE".equals(businessEventType) && Set.of("100032", "100035", "200080", "300014").contains(glCode)) {
+        if ("EARLY_CLOSURE".equals(businessEventType) && Set.of("100032", "100035", "200080", "300014", "100030").contains(glCode)) {
             return "BNK8";
         }
 
@@ -365,8 +370,9 @@ public class OdooIntegrationReadPlatformServiceImpl implements OdooIntegrationRe
         }
 
         // BNK2 journal for REPAYMENT business events with specific GL codes.
-        // 300014 is Invoice Discounting LPI. Payable Financing LPI (300017) stays on the payable map.
-        if ("REPAYMENT".equals(businessEventType) && Set.of("200080", "100032", "100035", "300014").contains(glCode)) {
+        // 100030 is only posted by Invoice Financing. 300014 is Invoice Discounting LPI. Payable Financing LPI (300017)
+        // stays on the payable map.
+        if ("REPAYMENT".equals(businessEventType) && Set.of("200080", "100032", "100035", "300014", "100030").contains(glCode)) {
             return "BNK2";
         }
 

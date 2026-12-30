@@ -107,11 +107,12 @@ public class CustomLoanScheduleAssembler extends LoanScheduleAssembler {
     protected LoanApplicationTerms assembleLoanApplicationTermsFrom(JsonElement element, LoanProduct loanProduct) {
 
         final boolean isReceivableProduct = loanProduct.isEnableLocReceivable();
-        final boolean isNonRecourseLOC = isReceivableProduct && isNonRecourseLineOfCredit(element);
-        final boolean isReceivableLOC = isReceivableProduct && !isNonRecourseLOC;
+        final boolean isFullDisbursalLOC = isReceivableProduct && isFullDisbursalReceivableLineOfCredit(element);
+        final boolean isReceivableLOC = isReceivableProduct && !isFullDisbursalLOC;
 
-        if (isNonRecourseLOC) {
-            // Non-recourse: principal is the full funded amount, interest is repaid at maturity (no upfront deduction)
+        if (isFullDisbursalLOC) {
+            // Non-recourse / invoice financing: principal is the full funded amount, interest is repaid at maturity (no
+            // upfront deduction)
             element.getAsJsonObject().addProperty("principal", extractFundedAmount(element));
         }
 
@@ -193,13 +194,13 @@ public class CustomLoanScheduleAssembler extends LoanScheduleAssembler {
         return fundedAmount;
     }
 
-    private boolean isNonRecourseLineOfCredit(JsonElement element) {
+    private boolean isFullDisbursalReceivableLineOfCredit(JsonElement element) {
         final Long lineOfCreditId = this.fromApiJsonHelper.extractLongNamed(LINE_OF_CREDIT_ID, element);
         if (lineOfCreditId == null) {
             return false;
         }
         final LocProductType productType = lineOfCreditRepositoryWrapper.findOneWithNotFoundDetection(lineOfCreditId).getProductType();
-        return productType != null && productType.isReceivableNonRecourse();
+        return productType != null && productType.isFullDisbursalReceivable();
     }
 
     @Override
