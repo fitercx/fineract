@@ -256,7 +256,6 @@ public class CustomLoanScheduleAssembler extends LoanScheduleAssembler {
             }
             actualChanges.put(LoanApiConstants.approvedLoanAmountParameterName, approvedLoanAmount);
             actualChanges.put(LoanApiConstants.disbursementPrincipalParameterName, approvedLoanAmount);
-            actualChanges.put(LoanApiConstants.disbursementNetDisbursalAmountParameterName, loan.getNetDisbursalAmount());
 
             if (disbursementDataArray != null) {
                 loanDisbursementService.updateDisbursementDetails(loan, command, actualChanges);
@@ -264,6 +263,15 @@ public class CustomLoanScheduleAssembler extends LoanScheduleAssembler {
         }
 
         loanChargeService.recalculateAllCharges(loan);
+
+        final BigDecimal principalForNetDisbursal = loan.getApprovedPrincipal() != null ? loan.getApprovedPrincipal()
+                : loan.getProposedPrincipal();
+        if (principalForNetDisbursal != null) {
+            loan.adjustNetDisbursalAmount(principalForNetDisbursal);
+        }
+        if (approvedLoanAmount != null) {
+            actualChanges.put(LoanApiConstants.disbursementNetDisbursalAmountParameterName, loan.getNetDisbursalAmount());
+        }
 
         loan.setApprovedOnDate(approvedOn);
         loan.setApprovedBy(currentUser);
