@@ -364,6 +364,10 @@ class CredXLoanChargeWritePlatformServiceImplTest {
                 .thenReturn(zeroMoneyForInstallment);
         when(repaymentScheduleInstallmentForReprocess.getPenaltyChargesCharged(any(MonetaryCurrency.class)))
                 .thenReturn(zeroMoneyForInstallment);
+        when(repaymentScheduleInstallmentForReprocess.getPenaltyChargesOutstanding(any(MonetaryCurrency.class)))
+                .thenReturn(zeroMoneyForInstallment);
+        when(repaymentScheduleInstallmentForReprocess.getFeeChargesOutstanding(any(MonetaryCurrency.class)))
+                .thenReturn(zeroMoneyForInstallment);
         when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of(repaymentScheduleInstallmentForReprocess));
 
         // LoanChargeSettlementUtils.closeIfFullySettled (invoked after every waive) needs a non-null summary;
@@ -1523,6 +1527,9 @@ class CredXLoanChargeWritePlatformServiceImplTest {
         when(installment.getFeeChargesCharged(any(MonetaryCurrency.class))).thenReturn(zero);
         when(installment.getPenaltyChargesCharged(any(MonetaryCurrency.class))).thenReturn(zero);
         when(installment.getPenaltyChargesOutstanding(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getFeeChargesOutstanding(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getPrincipal(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getInterestCharged(any(MonetaryCurrency.class))).thenReturn(zero);
         when(installment.getPenaltyChargesPaid(any(MonetaryCurrency.class))).thenReturn(zero);
         return installment;
     }
