@@ -190,6 +190,24 @@ class CredibleXLoanPenaltyCalculatorTest {
     }
 
     @Test
+    void calculateTotalOutstandingInterest_beforeDueDate_keepsFullInstallmentInterest() {
+        final LocalDate fromDate = LocalDate.of(2026, 9, 24);
+        final LocalDate dueDate = LocalDate.of(2026, 12, 23);
+        final LocalDate transactionDate = LocalDate.of(2026, 12, 22);
+        final BigDecimal fullInterest = new BigDecimal("1139.14");
+
+        loanInstallments.add(new ExtendedLoanSchedulePeriodData(LoanSchedulePeriodData.builder().period(1).fromDate(fromDate)
+                .dueDate(dueDate).principalDue(new BigDecimal("20860.11")).principalOutstanding(new BigDecimal("20860.11"))
+                .interestDue(fullInterest).interestOutstanding(fullInterest).build(), ExtendedLoanSchedulePeriodData.Status.SCHEDULED));
+
+        CredibleXLoanPenaltyCalculator calculator = new CredibleXLoanPenaltyCalculator(loanInstallments, loanCharges,
+                penaltyWaitPeriodValue, true);
+
+        assertEquals(0, fullInterest.compareTo(calculator.calculateTotalOutstandingInterest(transactionDate)));
+        assertEquals(0, fullInterest.compareTo(calculator.getInterestDueForTransaction(transactionDate)));
+    }
+
+    @Test
     void testGetPrincipalDueForTransaction_ForDrawdownLoan_WithNormalRepayment_ReturnsCorrectInstallmentPrincipal() {
         // Given: A drawdown loan with multiple installments and a transaction date after the first installment
         LocalDate firstInstallmentDueDate = LocalDate.of(2026, 1, 5);

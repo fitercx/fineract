@@ -1,10 +1,8 @@
 package com.crediblex.fineract.portfolio.loanaccount.domain;
 
 import com.crediblex.fineract.portfolio.loanaccount.data.ExtendedLoanSchedulePeriodData;
-import com.crediblex.fineract.portfolio.loanaccount.domain.transactionprocessor.EarlyRepaymentInterestCalculator;
 import com.crediblex.fineract.portfolio.loanaccount.repository.LoanRepaymentsSummaryDAO.InstallmentPaymentsAsOf;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.Comparator;
@@ -255,9 +253,8 @@ public class CredibleXLoanPenaltyCalculator {
     }
 
     /**
-     * For early settlement (transaction before due date), outstanding interest is based on pro-rated charged interest
-     * for days used in the period, minus already paid/waived amounts — matching backend
-     * {@code EarlyRepaymentInterestHookImpl}.
+     * Regular repayment, including a date before the installment due date, shows the contractual outstanding interest.
+     * Days-based interest reduction is applied only on the foreclosure quote.
      */
     private BigDecimal interestOutstandingForTransactionDate(final ExtendedLoanSchedulePeriodData period, final LocalDate transactionDate) {
         if (useAsOfPayments(transactionDate) && period.getDueDate() != null && !transactionDate.isBefore(period.getDueDate())) {
@@ -269,24 +266,7 @@ public class CredibleXLoanPenaltyCalculator {
             final BigDecimal outstanding = actualDue.subtract(paid.interestPaid());
             return outstanding.compareTo(BigDecimal.ZERO) > 0 ? outstanding : BigDecimal.ZERO;
         }
-        final BigDecimal outstanding = nullToZero(period.getInterestOutstanding());
-        if (transactionDate == null || period.getDueDate() == null || !transactionDate.isBefore(period.getDueDate())) {
-            return outstanding;
-        }
-        final BigDecimal paid = nullToZero(period.getInterestPaid());
-        final BigDecimal waived = nullToZero(period.getInterestWaived());
-        final BigDecimal writtenOff = nullToZero(period.getInterestWrittenOff());
-        final BigDecimal charged = outstanding.add(paid).add(waived).add(writtenOff);
-        BigDecimal proratedCharged = EarlyRepaymentInterestCalculator.calculateProRatedInterest(charged, period.getFromDate(),
-                period.getDueDate(), transactionDate);
-        // No genuine reduction (e.g. fromDate unknown, or transaction on/after due date): keep the schedule's own
-        // scale rather than forcing currency precision on an unmodified amount.
-        if (proratedCharged == null || proratedCharged.compareTo(charged) >= 0) {
-            return outstanding;
-        }
-        proratedCharged = proratedCharged.setScale(2, RoundingMode.HALF_UP);
-        final BigDecimal proratedOutstanding = proratedCharged.subtract(paid).subtract(waived).subtract(writtenOff);
-        return proratedOutstanding.compareTo(BigDecimal.ZERO) > 0 ? proratedOutstanding : BigDecimal.ZERO;
+        return nullToZero(period.getInterestOutstanding());
     }
 
     private boolean useAsOfPayments(final LocalDate transactionDate) {

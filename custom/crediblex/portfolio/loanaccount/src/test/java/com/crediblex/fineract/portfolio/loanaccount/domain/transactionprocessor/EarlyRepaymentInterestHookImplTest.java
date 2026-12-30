@@ -89,24 +89,26 @@ class EarlyRepaymentInterestHookImplTest {
         return installment;
     }
 
+    private void seedHistoricalSnapshot(final Long installmentId, final BigDecimal originalInterest) {
+        snapshots.put(installmentId, new LoanInstallmentInterestSnapshot(installmentId, originalInterest));
+    }
+
     @Test
-    void reduceForEarlyPayment_storesSnapshotAndReducesCharged() {
+    void reduceForEarlyPayment_beforeDueDate_keepsFullChargedInterest() {
         final LoanRepaymentScheduleInstallment installment = newInstallment(1L);
 
         hook.reduceForEarlyPayment(installment, LocalDate.of(2026, 7, 21), currency);
 
-        assertTrue(snapshots.containsKey(1L));
-        assertEquals(0, new BigDecimal("270.28").compareTo(snapshots.get(1L).getInterestChargedOriginal()));
-        final BigDecimal expected = new BigDecimal("270.28").multiply(BigDecimal.valueOf(28)).divide(BigDecimal.valueOf(30), 2,
-                RoundingMode.HALF_UP);
-        assertEquals(0, expected.compareTo(installment.getInterestCharged(currency).getAmount()));
+        assertTrue(snapshots.isEmpty());
+        assertEquals(0, new BigDecimal("270.28").compareTo(installment.getInterestCharged(currency).getAmount()));
     }
 
     @Test
     void restoreBeforeReprocessing_restoresChargedAndDeletesSnapshot() {
         final LoanRepaymentScheduleInstallment installment = newInstallment(1L);
+        installment.updateInterestCharged(new BigDecimal("252.26"));
+        seedHistoricalSnapshot(1L, new BigDecimal("270.28"));
 
-        hook.reduceForEarlyPayment(installment, LocalDate.of(2026, 7, 21), currency);
         hook.restoreBeforeReprocessing(installment);
 
         assertTrue(snapshots.isEmpty());
@@ -114,23 +116,20 @@ class EarlyRepaymentInterestHookImplTest {
     }
 
     @Test
-    void restoreBeforeReprocessing_flushesImmediatelyAfterDelete_soSameIdCanBeSavedAgainInTheSameReprocessingPass() {
-        // Regression test for BUG_REPORT.md Finding #0: AbstractLoanRepaymentScheduleTransactionProcessor calls
-        // restoreBeforeReprocessing() for every installment, then later - within the SAME reprocessing pass/
-        // transaction - calls reduceForEarlyPayment() again for any installment that still has an early-payment
-        // transaction. That re-save must not collide with the just-deleted row of the same assigned id, which is
-        // exactly what a delete()-without-flush leaves a real JPA provider vulnerable to.
+    void restoreBeforeReprocessing_flushesImmediatelyAfterDelete() {
+        // Historical snapshots must still restore cleanly. Regular repayment no longer re-saves a snapshot after
+        // restore, but the flush remains so a restore in the same persistence context cannot leave a deleted row
+        // tracked by assigned id.
         final LoanRepaymentScheduleInstallment installment = newInstallment(1L);
+        installment.updateInterestCharged(new BigDecimal("252.26"));
+        seedHistoricalSnapshot(1L, new BigDecimal("270.28"));
 
-        hook.reduceForEarlyPayment(installment, LocalDate.of(2026, 7, 21), currency);
         hook.restoreBeforeReprocessing(installment);
         Mockito.verify(snapshotRepository).flush();
 
-        // Replaying the same early payment within the same pass must succeed cleanly (no leftover snapshot state
-        // from before the restore/delete should cause a collision or a stale/duplicate row).
         hook.reduceForEarlyPayment(installment, LocalDate.of(2026, 7, 21), currency);
-        assertEquals(1, snapshots.size());
-        assertEquals(0, new BigDecimal("270.28").compareTo(snapshots.get(1L).getInterestChargedOriginal()));
+        assertTrue(snapshots.isEmpty());
+        assertEquals(0, new BigDecimal("270.28").compareTo(installment.getInterestCharged(currency).getAmount()));
     }
 
     @Test

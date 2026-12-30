@@ -25,6 +25,7 @@ import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedRepaymentValid
 import com.crediblex.fineract.portfolio.loanaccount.util.BackdatedSettlementLpiPolicy;
 import com.crediblex.fineract.portfolio.loanaccount.util.CrossEmiOverdueRepayment;
 import com.crediblex.fineract.portfolio.loanaccount.util.EarlyClosureChargeSupport;
+import com.crediblex.fineract.portfolio.loanaccount.util.EarlyFullSettlementAsForeclosure;
 import com.crediblex.fineract.portfolio.loanaccount.util.LoanTrancheValidationHelper;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocDueDateRepaymentUtils;
 import com.crediblex.fineract.portfolio.loanaccount.util.LocStatusAggregationUtils;
@@ -110,6 +111,7 @@ import org.apache.fineract.portfolio.collectionsheet.command.SingleDisbursalComm
 import org.apache.fineract.portfolio.common.domain.PeriodFrequencyType;
 import org.apache.fineract.portfolio.loanaccount.api.LoanApiConstants;
 import org.apache.fineract.portfolio.loanaccount.data.AccountingBridgeDataDTO;
+import org.apache.fineract.portfolio.loanaccount.data.LoanTransactionData;
 import org.apache.fineract.portfolio.loanaccount.data.ScheduleGeneratorDTO;
 import org.apache.fineract.portfolio.loanaccount.domain.CustomLoanStatus;
 import org.apache.fineract.portfolio.loanaccount.domain.GLIMAccountInfoRepository;
@@ -1714,6 +1716,11 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
         final BigDecimal transactionAmount = command.bigDecimalValueOfParameterNamed("transactionAmount");
         if (repaymentTransactionType != null && repaymentTransactionType.isRepayment() && !isRecoveryRepayment
                 && chargeRefundChargeType == null) {
+            final CommandProcessingResult earlyForeclosure = forecloseIfEarlyFullSettlement(loan, loanId, command, transactionDate,
+                    transactionAmount, "transactionDate");
+            if (earlyForeclosure != null) {
+                return earlyForeclosure;
+            }
             CrossEmiOverdueRepayment.validateRepayment(loan, transactionDate, transactionAmount);
         }
         final LocalDate businessDate = DateUtils.getBusinessLocalDate();
@@ -1792,6 +1799,54 @@ public class CustomLoanWritePlatformServiceJpaRepositoryImpl extends LoanWritePl
      */
     private void validateBackdatedRepaymentAllowed(final Loan loan, final LocalDate transactionDate) {
         BackdatedRepaymentValidator.validateBackdatedRepaymentAllowed(loan, transactionDate);
+    }
+
+    /**
+     * LMS-136: a Make Repayment that would fully settle the loan before the last installment due date is early
+     * settlement. Route it through foreclosure so unused-period interest is prorated, the early-closure fee is
+     * collected, and the loan is Foreclosed. Partial payments and the current EMI stay regular repayments.
+     */
+    private CommandProcessingResult forecloseIfEarlyFullSettlement(final Loan loan, final Long loanId, final JsonCommand command,
+            final LocalDate transactionDate, final BigDecimal transactionAmount, final String dateParamName) {
+        if (!EarlyFullSettlementAsForeclosure.isBeforeContractualCloseDate(loan, transactionDate)) {
+            return null;
+        }
+        final LoanTransactionData quote;
+        try {
+            quote = this.loanReadPlatformService.retrieveLoanForeclosureTemplate(loanId, transactionDate);
+        } catch (final RuntimeException ex) {
+            log.info("Early full settlement stays a repayment for loan {} on {}: {}", loanId, transactionDate, ex.getMessage());
+            return null;
+        }
+        if (quote == null || quote.getAmount() == null) {
+            return null;
+        }
+        if (!EarlyFullSettlementAsForeclosure.amountAttemptsEarlyFullSettlement(loan, transactionAmount, quote.getAmount())) {
+            return null;
+        }
+        if (!EarlyFullSettlementAsForeclosure.amountCoversForeclosureQuote(transactionAmount, quote.getAmount())) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.early.full.settlement.requires.foreclosure.amount",
+                    "Paying off this loan before the last installment due date is an early settlement. The foreclosure amount is "
+                            + quote.getAmount() + ". Partial payments and the current EMI keep contractual interest.",
+                    quote.getAmount(), transactionAmount);
+        }
+        log.info("Routing early full settlement on loan {} as of {} to foreclosure for {}", loanId, transactionDate, quote.getAmount());
+        return this.forecloseLoan(loanId, foreclosureCommandFrom(loanId, command, dateParamName));
+    }
+
+    private JsonCommand foreclosureCommandFrom(final Long loanId, final JsonCommand command, final String dateParamName) {
+        final JsonObject json = new JsonObject();
+        json.addProperty("dateFormat", command.dateFormat());
+        json.addProperty("locale", command.locale());
+        json.addProperty("transactionDate", command.stringValueOfParameterNamed(dateParamName));
+        if (command.hasParameter("note")) {
+            json.addProperty("note", command.stringValueOfParameterNamed("note"));
+        }
+        json.addProperty("isForcedClosure", false);
+        json.addProperty("isRestructured", false);
+        final String payload = json.toString();
+        return JsonCommand.from(payload, this.fromApiJsonHelper.parse(payload), this.fromApiJsonHelper, "LOAN", loanId, null, null,
+                command.getClientId(), loanId, null, null, null, null, null, null, null, null);
     }
 
     /**

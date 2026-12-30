@@ -28,12 +28,12 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * Snapshot of a {@code m_loan_repayment_schedule} installment's {@code interest_amount} before an early-repayment
- * pro-rata reduction is applied (see {@code EarlyRepaymentInterestHookImpl}).
+ * Snapshot of a {@code m_loan_repayment_schedule} installment's {@code interest_amount} from the previous
+ * early-repayment pro-rata reduction (see {@code EarlyRepaymentInterestHookImpl}).
  * <p>
  * Keyed 1:1 by the installment id (no separate generated id, no FK constraint added to the core table) so the original
- * charged amount can be restored when transactions are reprocessed/undone, and the row removed once the reduction no
- * longer applies.
+ * charged amount can be restored when transactions are reprocessed/undone. New regular repayments do not write this
+ * snapshot.
  */
 @Getter
 @Entity
