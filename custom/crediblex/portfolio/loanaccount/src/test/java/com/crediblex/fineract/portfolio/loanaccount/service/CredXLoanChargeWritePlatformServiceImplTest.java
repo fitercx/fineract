@@ -364,6 +364,10 @@ class CredXLoanChargeWritePlatformServiceImplTest {
                 .thenReturn(zeroMoneyForInstallment);
         when(repaymentScheduleInstallmentForReprocess.getPenaltyChargesCharged(any(MonetaryCurrency.class)))
                 .thenReturn(zeroMoneyForInstallment);
+        when(repaymentScheduleInstallmentForReprocess.getPenaltyChargesOutstanding(any(MonetaryCurrency.class)))
+                .thenReturn(zeroMoneyForInstallment);
+        when(repaymentScheduleInstallmentForReprocess.getFeeChargesOutstanding(any(MonetaryCurrency.class)))
+                .thenReturn(zeroMoneyForInstallment);
         when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of(repaymentScheduleInstallmentForReprocess));
 
         // LoanChargeSettlementUtils.closeIfFullySettled (invoked after every waive) needs a non-null summary;
@@ -1523,6 +1527,9 @@ class CredXLoanChargeWritePlatformServiceImplTest {
         when(installment.getFeeChargesCharged(any(MonetaryCurrency.class))).thenReturn(zero);
         when(installment.getPenaltyChargesCharged(any(MonetaryCurrency.class))).thenReturn(zero);
         when(installment.getPenaltyChargesOutstanding(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getFeeChargesOutstanding(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getPrincipal(any(MonetaryCurrency.class))).thenReturn(zero);
+        when(installment.getInterestCharged(any(MonetaryCurrency.class))).thenReturn(zero);
         when(installment.getPenaltyChargesPaid(any(MonetaryCurrency.class))).thenReturn(zero);
         return installment;
     }
@@ -1635,6 +1642,43 @@ class CredXLoanChargeWritePlatformServiceImplTest {
 
         verify(loanCharge).setActive(false);
         verify(customLoanChargeRepository).findAccrualTransactionsByChargeIds(eq(List.of(LOAN_CHARGE_ID)), eq(LoanTransactionType.ACCRUAL));
+    }
+
+    @Test
+    void syncOutstandingOverduePenaltyOntoSchedulePreservesSpecifiedDueDateFee() {
+        final LocalDate installmentFrom = BUSINESS_DATE.minusMonths(1);
+        final LocalDate installmentDue = BUSINESS_DATE;
+        final Money feeAmount = Money.of(monetaryCurrency, new BigDecimal("1000.00"));
+        final Money zero = Money.zero(monetaryCurrency);
+
+        final LoanRepaymentScheduleInstallment installment = new LoanRepaymentScheduleInstallment(loan, 1, installmentFrom, installmentDue,
+                BigDecimal.TEN, BigDecimal.ZERO, new BigDecimal("1000.00"), BigDecimal.ZERO, BigDecimal.ZERO, false, null);
+
+        final LoanCharge specifiedDueDateFee = mock(LoanCharge.class);
+        when(specifiedDueDateFee.isActive()).thenReturn(true);
+        when(specifiedDueDateFee.isOverdueInstallmentCharge()).thenReturn(false);
+        when(specifiedDueDateFee.isInstalmentFee()).thenReturn(false);
+        when(specifiedDueDateFee.isDueAtDisbursement()).thenReturn(false);
+        when(specifiedDueDateFee.isTrancheDisbursementCharge()).thenReturn(false);
+        when(specifiedDueDateFee.isPenaltyCharge()).thenReturn(false);
+        when(specifiedDueDateFee.getDueLocalDate()).thenReturn(installmentDue);
+        when(specifiedDueDateFee.isDueInPeriod(installmentFrom, installmentDue, true)).thenReturn(true);
+        when(specifiedDueDateFee.getAmount(monetaryCurrency)).thenReturn(feeAmount);
+        when(specifiedDueDateFee.getAmountWaived(monetaryCurrency)).thenReturn(zero);
+        when(specifiedDueDateFee.getAmountWrittenOff(monetaryCurrency)).thenReturn(zero);
+
+        when(loan.getCurrency()).thenReturn(monetaryCurrency);
+        when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of(installment));
+        when(loan.getLoanCharges()).thenReturn(Set.of(specifiedDueDateFee));
+
+        final boolean mismatch = Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils
+                .invokeMethod(credXLoanChargeWritePlatformService, "hasRepaymentScheduleChargeMismatch", loan));
+        assertFalse(mismatch, "Specified-due-date fee already on the schedule must not trigger a mismatch");
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(credXLoanChargeWritePlatformService,
+                "recalculateInstallmentChargesFromActiveLoanCharges", loan);
+        assertEquals(0, new BigDecimal("1000.00").compareTo(installment.getFeeChargesCharged(monetaryCurrency).getAmount()),
+                "Specified-due-date fee must be preserved on the installment during schedule charge recalculation");
     }
 
     private void stubEarlySettlementCharge(final boolean active, final boolean waived, final boolean paid) {

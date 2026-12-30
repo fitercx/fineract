@@ -47,6 +47,7 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
     private final GLAccountRepository glAccountRepository;
     private final JdbcTemplate jdbcTemplate;
     private final LOCAccountingHelper locAccountingHelper;
+    private final InvoiceFinancingSavingsJournalPoster invoiceFinancingJournalPoster;
 
     @Autowired
     public CustomCashBasedAccountingProcessorForSavings(AccountingProcessorHelper accountingProcessorHelper,
@@ -56,6 +57,8 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
         this.glAccountRepository = glAccountRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.locAccountingHelper = locAccountingHelper;
+        this.invoiceFinancingJournalPoster = new InvoiceFinancingSavingsJournalPoster(accountingProcessorHelper, glAccountRepository,
+                locAccountingHelper);
     }
 
     @Override
@@ -83,6 +86,11 @@ public class CustomCashBasedAccountingProcessorForSavings extends CashBasedAccou
             this.helper.checkForBranchClosures(latestGLClosure, transactionDate);
 
             if (locAccountingHelper.isSavingsToSavingsTransferWithoutJournals(savingsTransactionDTO)) {
+                processedTransactionIndices.add(i);
+                continue;
+            }
+
+            if (invoiceFinancingJournalPoster.post(savingsDTO, savingsTransactionDTO, office)) {
                 processedTransactionIndices.add(i);
                 continue;
             }

@@ -19,6 +19,7 @@
 package com.crediblex.fineract.integration.odoo.service;
 
 import com.crediblex.fineract.accounting.journalentry.SavingsJournalEntryCreatedBusinessEvent;
+import com.crediblex.fineract.accounting.journalentry.service.InvoiceFinancingSavingsEvent;
 import com.crediblex.fineract.accounting.journalentry.service.LOCAccountingHelper;
 import com.crediblex.fineract.integration.odoo.domain.JournalEntryOdooSync;
 import com.crediblex.fineract.integration.odoo.domain.JournalEntryOdooSyncRepository;
@@ -26,6 +27,7 @@ import com.crediblex.fineract.portfolio.accountdetails.service.CredXAccountDetai
 import jakarta.annotation.PostConstruct;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.fineract.accounting.journalentry.domain.JournalEntry;
@@ -49,6 +51,21 @@ public class JournalEntryOdooTrackingService {
     static final String EARLY_CLOSURE_REFUND_EVENT = "EARLY_CLOSURE_REFUND";
     public static final String FALLBACK_SAVINGS_DEPOSIT_EVENT = "FALLBACK_SAVINGS_DEPOSIT";
     public static final String FALLBACK_SAVINGS_WITHDRAWAL_EVENT = "FALLBACK_SAVINGS_WITHDRAWAL";
+
+    public static final String INVOICE_FINANCING_CASH_MARGIN_DEPOSIT_EVENT = "INVOICE_FINANCING_CASH_MARGIN_DEPOSIT";
+    public static final String INVOICE_FINANCING_CASH_MARGIN_RETURN_EVENT = "INVOICE_FINANCING_CASH_MARGIN_RETURN";
+
+    public static boolean isInvoiceFinancingCashMarginEvent(String businessEventType) {
+        return INVOICE_FINANCING_CASH_MARGIN_DEPOSIT_EVENT.equals(businessEventType)
+                || INVOICE_FINANCING_CASH_MARGIN_RETURN_EVENT.equals(businessEventType);
+    }
+
+    /**
+     * Events that belong to a savings account rather than a loan and get one Odoo move per savings transaction.
+     */
+    public static boolean isPostedPerSavingsTransaction(String businessEventType) {
+        return isFallbackSavingsEvent(businessEventType) || isInvoiceFinancingCashMarginEvent(businessEventType);
+    }
 
     public static boolean isFallbackSavingsEvent(String businessEventType) {
         return FALLBACK_SAVINGS_DEPOSIT_EVENT.equals(businessEventType) || FALLBACK_SAVINGS_WITHDRAWAL_EVENT.equals(businessEventType);
@@ -131,10 +148,16 @@ public class JournalEntryOdooTrackingService {
                 return;
             }
 
-            // Receivable Non-Recourse LOC entries are not posted to Odoo (yet), so no tracking record is created.
-            if (isNonRecourseLocJournalEntry(journalEntry, loanId)) {
-                log.debug("Skipping tracking record creation for journal entry ID: {} - Receivable Non-Recourse LOC", journalEntry.getId());
+            // Entries of Odoo-excluded LOC types (Non-Recourse) are not posted to Odoo (yet), so no tracking record is
+            // created.
+            if (isOdooExcludedLocJournalEntry(journalEntry, loanId)) {
+                log.debug("Skipping tracking record creation for journal entry ID: {} - Odoo-excluded LOC", journalEntry.getId());
                 return;
+            }
+
+            // Cash margin is held for the client, not for one drawdown, so it is never consolidated into a loan's moves
+            if (isInvoiceFinancingCashMarginEvent(businessEventType)) {
+                loanId = null;
             }
 
             JournalEntryOdooSync trackingRecord = new JournalEntryOdooSync(journalEntry, loanId, businessEventType);
@@ -150,21 +173,21 @@ public class JournalEntryOdooTrackingService {
 
     /**
      * Throws when the loan or savings account behind the entry cannot be resolved, so no tracking record is created for
-     * an entry that might belong to a non-recourse LOC.
+     * an entry that might belong to an Odoo-excluded LOC.
      */
-    boolean isNonRecourseLocJournalEntry(JournalEntry journalEntry, Long loanId) {
+    boolean isOdooExcludedLocJournalEntry(JournalEntry journalEntry, Long loanId) {
         if (journalEntry.getLoanTransactionId() != null) {
             if (loanId == null) {
                 throw new IllegalStateException("Could not resolve loan for loan transaction " + journalEntry.getLoanTransactionId());
             }
-            return locAccountingHelper.isNonRecourseLocLoan(loanId);
+            return locAccountingHelper.isOdooExcludedLocLoan(loanId);
         }
         if (journalEntry.getSavingsTransactionId() != null) {
-            if (loanId != null && locAccountingHelper.isNonRecourseLocLoan(loanId)) {
+            if (loanId != null && locAccountingHelper.isOdooExcludedLocLoan(loanId)) {
                 return true;
             }
             final Long savingsAccountId = getSavingsAccountIdFromTransactionId(journalEntry.getSavingsTransactionId());
-            return locAccountingHelper.isNonRecourseLocSavingsAccount(savingsAccountId);
+            return locAccountingHelper.isOdooExcludedLocSavingsAccount(savingsAccountId);
         }
         return false;
     }
@@ -380,6 +403,14 @@ public class JournalEntryOdooTrackingService {
                     return transactionTypeEnum == 1 ? FALLBACK_SAVINGS_DEPOSIT_EVENT : FALLBACK_SAVINGS_WITHDRAWAL_EVENT;
                 }
 
+                if (transactionTypeEnum != null && (transactionTypeEnum == 1 || transactionTypeEnum == 2)) {
+                    final Optional<InvoiceFinancingSavingsEvent> invoiceFinancingEvent = resolveInvoiceFinancingEvent(savingsTransactionId,
+                            transactionTypeEnum == 1);
+                    if (invoiceFinancingEvent.isPresent()) {
+                        return toBusinessEventType(invoiceFinancingEvent.get());
+                    }
+                }
+
                 // Static mapping based on transaction_type_enum values
                 if (transactionTypeEnum != null) {
                     switch (transactionTypeEnum) {
@@ -437,6 +468,31 @@ public class JournalEntryOdooTrackingService {
             log.warn("Failed to get business event type for savings transaction ID: {}", savingsTransactionId, e);
             return null;
         }
+    }
+
+    private Optional<InvoiceFinancingSavingsEvent> resolveInvoiceFinancingEvent(Long savingsTransactionId, boolean deposit) {
+        final SavingsAccountTransaction transaction = savingsAccountTransactionRepository.findById(savingsTransactionId).orElse(null);
+        if (transaction == null || transaction.getSavingsAccount() == null) {
+            return Optional.empty();
+        }
+        final String sql = """
+                SELECT pd.payment_type_id FROM m_savings_account_transaction st
+                JOIN m_payment_detail pd ON pd.id = st.payment_detail_id
+                WHERE st.id = ? AND pd.payment_type_id IS NOT NULL
+                """;
+        final Long paymentTypeId = accountDetailsService.getJdbcTemplate().queryForList(sql, Long.class, savingsTransactionId).stream()
+                .findFirst().orElse(null);
+        return locAccountingHelper.resolveInvoiceFinancingSavingsEvent(transaction.getSavingsAccount().getId(),
+                getSavingsProductIdFromTransactionId(savingsTransactionId), paymentTypeId, deposit);
+    }
+
+    private static String toBusinessEventType(InvoiceFinancingSavingsEvent event) {
+        return switch (event) {
+            case CASH_MARGIN_RECEIVED -> INVOICE_FINANCING_CASH_MARGIN_DEPOSIT_EVENT;
+            case CASH_MARGIN_RETURNED -> INVOICE_FINANCING_CASH_MARGIN_RETURN_EVENT;
+            case DEPOSIT -> "SAVINGS_DEPOSIT";
+            case PAYOUT, REFUND -> "SAVINGS_WITHDRAWAL";
+        };
     }
 
     private Long getSavingsProductIdFromTransactionId(Long savingsTransactionId) {

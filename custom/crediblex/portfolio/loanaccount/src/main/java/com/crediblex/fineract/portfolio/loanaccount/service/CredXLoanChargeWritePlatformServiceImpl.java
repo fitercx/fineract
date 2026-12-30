@@ -2119,10 +2119,6 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             return 0;
         });
 
-        // Target identifiers
-        Integer targetInstallmentNumber = installment.getInstallmentNumber();
-        LocalDate targetDueDate = installment.getDueDate();
-
         // Sum up all ACTIVE charges for this specific installment
         for (LoanCharge loanCharge : loan.getLoanCharges()) {
             final boolean activeCharge = loanCharge.isActive();
@@ -2132,28 +2128,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             }
 
             // Check if this charge applies to this installment
-            boolean appliesToInstallment = false;
-
-            if (loanCharge.isOverdueInstallmentCharge()) {
-                Integer resolvedInstallmentNumber = resolveInstallmentNumberForOverdueCharge(loanCharge, sortedInstallments);
-                appliesToInstallment = (resolvedInstallmentNumber != null && targetInstallmentNumber != null
-                        && resolvedInstallmentNumber.equals(targetInstallmentNumber));
-            } else if (loanCharge.isInstalmentFee()) {
-                // Installment fees apply to specific installments via LoanInstallmentCharge
-                for (LoanInstallmentCharge installmentCharge : loanCharge.installmentCharges()) {
-                    LoanRepaymentScheduleInstallment feeInstallment = installmentCharge.getRepaymentInstallment();
-                    if (feeInstallment != null) {
-                        // Match by installment number + due date (stable identifiers)
-                        if (targetInstallmentNumber != null && feeInstallment.getInstallmentNumber() != null && targetDueDate != null
-                                && feeInstallment.getDueDate() != null
-                                && targetInstallmentNumber.equals(feeInstallment.getInstallmentNumber())
-                                && targetDueDate.equals(feeInstallment.getDueDate())) {
-                            appliesToInstallment = true;
-                            break;
-                        }
-                    }
-                }
-            }
+            boolean appliesToInstallment = doesChargeApplyToInstallment(loanCharge, installment, sortedInstallments);
 
             if (appliesToInstallment) {
                 if (loanCharge.isPenaltyCharge()) {
@@ -2185,8 +2160,29 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         installment.updateChargePortion(totalFee, feeWaived, feeWrittenOff, totalPenalty, penaltyWaived, penaltyWrittenOff,
                 Money.zero(currency), Money.zero(currency), Money.zero(currency));
 
+        refreshCompletionAfterChargeRebuild(installment, currency);
+
         log.debug("Updated installment {} (due: {}) - Fee: {}, Penalty: {}", installment.getInstallmentNumber(), installment.getDueDate(),
                 totalFee, totalPenalty);
+    }
+
+    /**
+     * {@code updateChargePortion} sets amounts only. The LPI job can leave an LPI-only row empty and completed, and a
+     * rebuild then puts unpaid LPI back on it; repayment screens skip completed rows and quote too little (LMS-206).
+     * <p>
+     * Reopening looks at charges only, because an EMI settled early on pro-rated interest is completed with scheduled
+     * interest still outstanding. Completing is limited to LPI-only rows for the same reason.
+     */
+    private void refreshCompletionAfterChargeRebuild(final LoanRepaymentScheduleInstallment installment, final MonetaryCurrency currency) {
+        final Money chargesOutstanding = installment.getPenaltyChargesOutstanding(currency)
+                .plus(installment.getFeeChargesOutstanding(currency));
+        final boolean reopen = installment.isObligationsMet() && chargesOutstanding.isGreaterThanZero();
+        final boolean settledLpiOnlyRow = !installment.isObligationsMet() && installment.getPrincipal(currency).isZero()
+                && installment.getInterestCharged(currency).isZero() && installment.getPenaltyChargesCharged(currency).isGreaterThanZero()
+                && installment.getTotalOutstanding(currency).isZero();
+        if (reopen || settledLpiOnlyRow) {
+            installment.updateObligationsMet(currency, DateUtils.getBusinessLocalDate());
+        }
     }
 
     /**
@@ -2223,9 +2219,6 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             Money feeWrittenOff = Money.zero(currency);
             Money penaltyWrittenOff = Money.zero(currency);
 
-            Integer targetInstallmentNumber = installment.getInstallmentNumber();
-            LocalDate targetDueDate = installment.getDueDate();
-
             // Sum up all ACTIVE charges for this installment
             for (LoanCharge loanCharge : loan.getLoanCharges()) {
                 final boolean activeCharge = loanCharge.isActive();
@@ -2235,25 +2228,7 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
                 }
 
                 // Check if this charge applies to this installment
-                boolean appliesToInstallment = false;
-
-                if (loanCharge.isOverdueInstallmentCharge()) {
-                    Integer resolvedInstallmentNumber = resolveInstallmentNumberForOverdueCharge(loanCharge, sortedInstallments);
-                    appliesToInstallment = (resolvedInstallmentNumber != null && targetInstallmentNumber != null
-                            && resolvedInstallmentNumber.equals(targetInstallmentNumber));
-                } else if (loanCharge.isInstalmentFee()) {
-                    // Installment fees apply to specific installments via LoanInstallmentCharge
-                    for (LoanInstallmentCharge installmentCharge : loanCharge.installmentCharges()) {
-                        LoanRepaymentScheduleInstallment feeInstallment = installmentCharge.getRepaymentInstallment();
-                        if (feeInstallment != null && targetInstallmentNumber != null && feeInstallment.getInstallmentNumber() != null
-                                && targetDueDate != null && feeInstallment.getDueDate() != null
-                                && targetInstallmentNumber.equals(feeInstallment.getInstallmentNumber())
-                                && targetDueDate.equals(feeInstallment.getDueDate())) {
-                            appliesToInstallment = true;
-                            break;
-                        }
-                    }
-                }
+                boolean appliesToInstallment = doesChargeApplyToInstallment(loanCharge, installment, sortedInstallments);
 
                 if (appliesToInstallment) {
                     if (loanCharge.isPenaltyCharge()) {
@@ -2286,6 +2261,56 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
         }
 
         PaidOverduePenaltyAttribution.apply(loan, charge -> resolveInstallmentNumberForOverdueCharge(charge, sortedInstallments));
+        // After the paid-LPI shift, which decides the final amount on each row.
+        loan.getRepaymentScheduleInstallments().forEach(installment -> refreshCompletionAfterChargeRebuild(installment, currency));
+    }
+
+    private boolean doesChargeApplyToInstallment(LoanCharge loanCharge, LoanRepaymentScheduleInstallment installment,
+            List<LoanRepaymentScheduleInstallment> sortedInstallments) {
+        if (loanCharge == null || installment == null) {
+            return false;
+        }
+        Integer targetInstallmentNumber = installment.getInstallmentNumber();
+        LocalDate targetDueDate = installment.getDueDate();
+
+        if (loanCharge.isOverdueInstallmentCharge()) {
+            Integer resolvedInstallmentNumber = resolveInstallmentNumberForOverdueCharge(loanCharge, sortedInstallments);
+            return resolvedInstallmentNumber != null && targetInstallmentNumber != null
+                    && resolvedInstallmentNumber.equals(targetInstallmentNumber);
+        }
+        if (loanCharge.isInstalmentFee()) {
+            // Installment fees apply to specific installments via LoanInstallmentCharge
+            for (LoanInstallmentCharge installmentCharge : loanCharge.installmentCharges()) {
+                LoanRepaymentScheduleInstallment feeInstallment = installmentCharge.getRepaymentInstallment();
+                if (feeInstallment != null && targetInstallmentNumber != null && feeInstallment.getInstallmentNumber() != null
+                        && targetDueDate != null && feeInstallment.getDueDate() != null
+                        && targetInstallmentNumber.equals(feeInstallment.getInstallmentNumber())
+                        && targetDueDate.equals(feeInstallment.getDueDate())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (loanCharge.isDueAtDisbursement() || loanCharge.isTrancheDisbursementCharge() || installment.isDownPayment()) {
+            return false;
+        }
+        LocalDate periodStart = installment.getFromDate();
+        if (periodStart == null || targetDueDate == null || loanCharge.getDueLocalDate() == null) {
+            return false;
+        }
+        boolean isFirstPeriod = isFirstNonDownPaymentInstallment(installment, sortedInstallments);
+        return loanCharge.isDueInPeriod(periodStart, targetDueDate, isFirstPeriod);
+    }
+
+    private boolean isFirstNonDownPaymentInstallment(LoanRepaymentScheduleInstallment installment,
+            List<LoanRepaymentScheduleInstallment> sortedInstallments) {
+        for (LoanRepaymentScheduleInstallment candidate : sortedInstallments) {
+            if (candidate != null && !candidate.isDownPayment()) {
+                return candidate == installment || (candidate.getInstallmentNumber() != null && installment.getInstallmentNumber() != null
+                        && candidate.getInstallmentNumber().equals(installment.getInstallmentNumber()));
+            }
+        }
+        return false;
     }
 
     /**
@@ -2501,31 +2526,14 @@ public class CredXLoanChargeWritePlatformServiceImpl extends LoanChargeWritePlat
             Money expectedPenaltyWaived = Money.zero(currency);
             Money expectedPenaltyWrittenOff = Money.zero(currency);
 
-            // Get the target installment ID and number for matching (use the actual installment from loan's schedule)
+            // Get the target installment number for matching (use the actual installment from loan's schedule)
             Integer targetInstallmentNumber = installment.getInstallmentNumber();
-            LocalDate targetDueDate = installment.getDueDate();
 
             for (LoanCharge loanCharge : loan.getLoanCharges()) {
                 if (!loanCharge.isActive()) {
                     continue;
                 }
-                boolean appliesToInstallment = false;
-                if (loanCharge.isOverdueInstallmentCharge()) {
-                    Integer resolvedInstallmentNumber = resolveInstallmentNumberForOverdueCharge(loanCharge, sortedInstallments);
-                    appliesToInstallment = (resolvedInstallmentNumber != null && targetInstallmentNumber != null
-                            && resolvedInstallmentNumber.equals(targetInstallmentNumber));
-                } else if (loanCharge.isInstalmentFee()) {
-                    for (LoanInstallmentCharge installmentCharge : loanCharge.installmentCharges()) {
-                        LoanRepaymentScheduleInstallment feeInstallment = installmentCharge.getRepaymentInstallment();
-                        if (feeInstallment != null && targetInstallmentNumber != null && feeInstallment.getInstallmentNumber() != null
-                                && targetDueDate != null && feeInstallment.getDueDate() != null
-                                && targetInstallmentNumber.equals(feeInstallment.getInstallmentNumber())
-                                && targetDueDate.equals(feeInstallment.getDueDate())) {
-                            appliesToInstallment = true;
-                            break;
-                        }
-                    }
-                }
+                boolean appliesToInstallment = doesChargeApplyToInstallment(loanCharge, installment, sortedInstallments);
 
                 if (appliesToInstallment) {
                     if (loanCharge.isPenaltyCharge()) {

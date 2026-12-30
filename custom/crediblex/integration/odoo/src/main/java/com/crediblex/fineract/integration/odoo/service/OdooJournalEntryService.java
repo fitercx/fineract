@@ -18,6 +18,7 @@
  */
 package com.crediblex.fineract.integration.odoo.service;
 
+import com.crediblex.fineract.accounting.journalentry.service.LOCAccountingHelper;
 import com.crediblex.fineract.integration.odoo.client.OdooApiClient;
 import com.crediblex.fineract.integration.odoo.domain.JournalEntryOdooSync;
 import java.math.BigDecimal;
@@ -46,6 +47,8 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "odoo.enabled", havingValue = "true")
 public class OdooJournalEntryService {
+
+    private static final String OVERDUE_INTEREST_RECEIVABLE_GL_CODE = LOCAccountingHelper.OVERDUE_INTEREST_RECEIVABLE_GL_CODE;
 
     private final OdooApiClient odooApiClient;
     private final OdooIntegrationReadPlatformService odooIntegrationService;
@@ -508,9 +511,10 @@ public class OdooJournalEntryService {
         // Check if we have overdue interest charges (GL code 100030) to add additional LPI entries
         BigDecimal totalOverdueAmount = BigDecimal.ZERO;
         boolean hasOverdueCharges = false;
+        final boolean overduePairSettled = isOverdueReceivableSettledInSameMove(journalEntries);
 
         for (JournalEntry entry : journalEntries) {
-            if ("100030".equals(entry.getGlAccount().getGlCode())) {
+            if (!overduePairSettled && OVERDUE_INTEREST_RECEIVABLE_GL_CODE.equals(entry.getGlAccount().getGlCode())) {
                 totalOverdueAmount = totalOverdueAmount.add(entry.getAmount());
                 hasOverdueCharges = true;
             }
@@ -546,12 +550,17 @@ public class OdooJournalEntryService {
             }
         }
 
+        // Consolidation nets a settled 100030 pair to nothing, but finance wants both lines on the move
+        if (overduePairSettled) {
+            addOverdueReceivablePair(lines, journalEntries, consolidatedLabel);
+        }
+
         // Add additional entries for overdue interest charges (GL code 100030)
         if (hasOverdueCharges && totalOverdueAmount.compareTo(BigDecimal.ZERO) > 0) {
             log.info("Adding LPI entries for overdue interest charges totaling: {}", totalOverdueAmount);
 
             // 1. Over Due Interest Charge Receivable (Current Asset, DR, 100030)
-            Integer overdueReceivableAccountId = odooIntegrationService.getOdooAccountId("100030");
+            Integer overdueReceivableAccountId = odooIntegrationService.getOdooAccountId(OVERDUE_INTEREST_RECEIVABLE_GL_CODE);
             if (overdueReceivableAccountId != null) {
                 Map<String, Object> debitLine = new HashMap<>();
                 debitLine.put("account_id", overdueReceivableAccountId);
@@ -578,6 +587,32 @@ public class OdooJournalEntryService {
         }
 
         return lines;
+    }
+
+    /**
+     * Invoice Financing books LPI income (300014) itself and posts 100030 on both sides. Such a pair must not trigger
+     * the RBF lines (DR 100030 / CR 300015) added for a one-sided 100030.
+     */
+    static boolean isOverdueReceivableSettledInSameMove(List<JournalEntry> journalEntries) {
+        final BigDecimal debit = sumOverdueReceivable(journalEntries, true);
+        return debit.signum() > 0 && debit.compareTo(sumOverdueReceivable(journalEntries, false)) == 0;
+    }
+
+    private static BigDecimal sumOverdueReceivable(List<JournalEntry> journalEntries, boolean debit) {
+        return journalEntries.stream().filter(entry -> OVERDUE_INTEREST_RECEIVABLE_GL_CODE.equals(entry.getGlAccount().getGlCode()))
+                .filter(entry -> entry.isDebitEntry() == debit).map(JournalEntry::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private void addOverdueReceivablePair(List<Object> lines, List<JournalEntry> journalEntries, String label) {
+        final Integer accountId = odooIntegrationService.getOdooAccountId(OVERDUE_INTEREST_RECEIVABLE_GL_CODE);
+        if (accountId == null) {
+            log.warn("Could not find Odoo account mapping for GL code {}; its balanced pair is left out of the move",
+                    OVERDUE_INTEREST_RECEIVABLE_GL_CODE);
+            return;
+        }
+        final BigDecimal amount = sumOverdueReceivable(journalEntries, true);
+        lines.add(Arrays.asList(0, 0, Map.of("account_id", accountId, "debit", amount, "credit", BigDecimal.ZERO, "name", label)));
+        lines.add(Arrays.asList(0, 0, Map.of("account_id", accountId, "debit", BigDecimal.ZERO, "credit", amount, "name", label)));
     }
 
     /**
@@ -900,8 +935,8 @@ public class OdooJournalEntryService {
         // Use the first entry for common values like date
         JournalEntry firstEntry = entries.get(0);
 
-        if (JournalEntryOdooTrackingService.isFallbackSavingsEvent(businessEventType)) {
-            String label = buildFallbackSavingsLabel(firstEntry, businessEventType);
+        if (JournalEntryOdooTrackingService.isPostedPerSavingsTransaction(businessEventType)) {
+            String label = buildSavingsLabel(firstEntry, businessEventType);
             Map<String, Object> moveValues = new HashMap<>();
             moveValues.put("journal_id", journalId);
             moveValues.put("date", firstEntry.getTransactionDate().format(DateTimeFormatter.ISO_LOCAL_DATE));
@@ -926,7 +961,7 @@ public class OdooJournalEntryService {
         return moveValues;
     }
 
-    private String buildFallbackSavingsLabel(JournalEntry entry, String businessEventType) {
+    private String buildSavingsLabel(JournalEntry entry, String businessEventType) {
         String clientName = null;
         String savingsAccountNo = null;
         if (entry.getSavingsTransactionId() != null) {
@@ -943,8 +978,7 @@ public class OdooJournalEntryService {
                 log.warn("Failed to get client and savings account for savings transaction ID: {}", entry.getSavingsTransactionId(), e);
             }
         }
-        return OdooJournalLineLabelBuilder.buildFallbackSavings(clientName, businessEventType, entry.getTransactionDate(),
-                savingsAccountNo);
+        return OdooJournalLineLabelBuilder.buildSavings(clientName, businessEventType, entry.getTransactionDate(), savingsAccountNo);
     }
 
     /**

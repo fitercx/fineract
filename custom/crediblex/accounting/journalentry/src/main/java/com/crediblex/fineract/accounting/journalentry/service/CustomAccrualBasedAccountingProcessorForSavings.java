@@ -42,6 +42,7 @@ public class CustomAccrualBasedAccountingProcessorForSavings extends AccrualBase
     private final GLAccountRepository glAccountRepository;
     private final JdbcTemplate jdbcTemplate;
     private final LOCAccountingHelper locAccountingHelper;
+    private final InvoiceFinancingSavingsJournalPoster invoiceFinancingJournalPoster;
 
     @Autowired
     public CustomAccrualBasedAccountingProcessorForSavings(AccountingProcessorHelper accountingProcessorHelper,
@@ -51,6 +52,8 @@ public class CustomAccrualBasedAccountingProcessorForSavings extends AccrualBase
         this.glAccountRepository = glAccountRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.locAccountingHelper = locAccountingHelper;
+        this.invoiceFinancingJournalPoster = new InvoiceFinancingSavingsJournalPoster(accountingProcessorHelper, glAccountRepository,
+                locAccountingHelper);
     }
 
     @Override
@@ -75,6 +78,11 @@ public class CustomAccrualBasedAccountingProcessorForSavings extends AccrualBase
             this.helper.checkForBranchClosures(latestGLClosure, transactionDate);
 
             if (locAccountingHelper.isSavingsToSavingsTransferWithoutJournals(savingsTransactionDTO)) {
+                processedTransactionIndices.add(i);
+                continue;
+            }
+
+            if (invoiceFinancingJournalPoster.post(savingsDTO, savingsTransactionDTO, office)) {
                 processedTransactionIndices.add(i);
                 continue;
             }
